@@ -1,0 +1,6 @@
+# Copy to /etc/pihole-gravity-sync.conf
+ROUTER=root@192.168.1.1
+SOURCE=docker          # docker | local
+CONTAINER=pihole
+MIN_DOMAINS=1000
+# cron: 17 4 * * * /usr/local/bin/pihole-gravity-sync

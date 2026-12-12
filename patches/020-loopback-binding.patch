@@ -1,0 +1,16 @@
+--- a/src/config/dnsmasq_config.c
++++ b/src/config/dnsmasq_config.c
+@@ -562,6 +562,13 @@
+ 			fprintf(pihole_conf, "interface=%s\n", interface);
+ 			break;
+ 		case LISTEN_BIND:
++			if(strcmp(interface, "lo") == 0)
++			{
++				// Keep the allowed addresses fixed while handling OpenWrt
++				// loopback address changes during network startup.
++				fputs("listen-address=127.0.0.1,::1\nbind-dynamic\n", pihole_conf);
++				break;
++			}
+ 			fputs("# Bind to one interface\n", pihole_conf);
+ 			fprintf(pihole_conf, "interface=%s\n", interface);
+ 			fputs("bind-interfaces\n", pihole_conf);

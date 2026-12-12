@@ -1,0 +1,46 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/usr/local/bin
+
+require_root() {
+	[ "$(id -u)" = 0 ] || { printf '%s\n' 'Run this command as root.' >&2; exit 1; }
+}
+
+case "${1:-}" in
+	-g|gravity)
+		if [ "$(id -u)" = 0 ]; then
+			exec /usr/sbin/pihole-user /usr/local/bin/pihole "$@"
+		fi
+		shift
+		exec flock -n /var/run/pihole/gravity.lock /opt/pihole/gravity.sh "$@"
+		;;
+	setpassword)
+		require_root
+		[ -t 0 ] || { printf '%s\n' 'Run this command in an interactive SSH session.' >&2; exit 1; }
+		ulimit -c 0
+		tty_state=$(stty -g)
+		trap 'stty "$tty_state"' EXIT
+		trap 'exit 1' HUP INT TERM
+		stty -echo
+		printf '%s' 'New dashboard password: '
+		IFS= read -r password
+		stty "$tty_state"
+		trap - EXIT HUP INT TERM
+		printf '\n'
+		[ -n "$password" ] || { printf '%s\n' 'A password is required.' >&2; exit 1; }
+		printf '%s\n' "$password" | /usr/sbin/pihole-user /usr/bin/pihole-FTL \
+			--config --openwrt-stdin webserver.api.password
+		;;
+	set-upstreams)
+		require_root
+		[ "$#" = 2 ] || { printf '%s\n' 'Usage: pihole set-upstreams JSON_ARRAY' >&2; exit 1; }
+		printf '%s\n' "$2" | /usr/sbin/pihole-user /usr/bin/pihole-FTL \
+			--config --openwrt-stdin dns.upstreams
+		;;
+	status)
+		exec /etc/init.d/pihole status
+		;;
+	*)
+		printf '%s\n' 'Use pihole -g to update blocklists.' 'Manage the service with /etc/init.d/pihole.'
+		;;
+esac

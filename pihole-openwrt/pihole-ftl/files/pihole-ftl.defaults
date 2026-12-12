@@ -1,0 +1,38 @@
+#!/bin/sh
+# One-time setup after install:
+#  - dnsmasq keeps DHCP + local hostnames but moves its DNS listener to 127.0.0.1:<dnsmasq_port>
+#  - FTL takes port 53 and uses dnsmasq as its upstream (so DHCP lease names still resolve)
+#  - FTL's web/API server moves off port 80 so LuCI keeps working
+
+FTL=/usr/bin/pihole-FTL
+DNSMASQ_PORT=$(uci -q get pihole.main.dnsmasq_port || echo 5335)
+WEB_PORT=$(uci -q get pihole.main.web_port || echo 8080)
+DATA_DIR=$(uci -q get pihole.main.data_dir || echo /etc/pihole)
+
+# FTL v6.8 had a quote-in-path injection (GHSA-pj9m-9623-2g75); keep paths boring
+case "$DATA_DIR" in
+/*) ;;
+*) echo "pihole: data_dir must be an absolute path" >&2; exit 1 ;;
+esac
+case "$DATA_DIR" in
+*[!A-Za-z0-9_./-]*) echo "pihole: data_dir may only contain A-Za-z0-9_./-" >&2; exit 1 ;;
+esac
+
+mkdir -p "$DATA_DIR"
+
+# Write FTL settings first, so DNS is never moved before FTL is configured
+"$FTL" --config dns.upstreams "[\"127.0.0.1#${DNSMASQ_PORT}\"]"
+"$FTL" --config dns.interface br-lan
+"$FTL" --config webserver.port "${WEB_PORT}o,[::]:${WEB_PORT}o"
+if [ "$DATA_DIR" != "/etc/pihole" ]; then
+	"$FTL" --config files.database "$DATA_DIR/pihole-FTL.db"
+	"$FTL" --config files.gravity "$DATA_DIR/gravity.db"
+fi
+chown -R pihole:pihole "$DATA_DIR" 2>/dev/null
+
+uci -q set dhcp.@dnsmasq[0].port="$DNSMASQ_PORT"
+uci commit dhcp
+/etc/init.d/dnsmasq restart
+/etc/init.d/pihole-ftl enable
+/etc/init.d/pihole-ftl restart
+exit 0

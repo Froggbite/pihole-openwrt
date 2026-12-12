@@ -1,0 +1,153 @@
+--- a/src/config/cli.h
++++ b/src/config/cli.h
+@@ -11,6 +11,7 @@
+ #define CONFIG_CLI_H
+ 
+ int set_config_from_CLI(const char *key, const char *value, const bool test_only);
++int set_openwrt_config_from_stdin(const char *key);
+ int get_config_from_CLI(const char *key, const bool quiet);
+ 
+ #endif //CONFIG_CLI_H
+--- a/src/config/cli.c
++++ b/src/config/cli.c
+@@ -394,7 +394,7 @@
+ 	free(escaped);
+ }
+ 
+-int set_config_from_CLI(const char *key, const char *value, const bool test_only)
++static int set_cli_config(const char *key, const char *value, const bool test_only, const bool service_stdin)
+ {
+ 	// Testing whether a config value is valid never writes to the config file
+ 	if(!test_only)
+@@ -407,7 +407,7 @@
+ 		const bool is_root = euid == 0;
+ 		const bool is_pihole = current_user != NULL && strcmp(current_user->pw_name, "pihole") == 0;
+ 		const bool have_chown_cap = check_capability(CAP_CHOWN);
+-		if(!is_root && !(is_pihole && have_chown_cap))
++		if(!is_root && !(is_pihole && (have_chown_cap || service_stdin)))
+ 		{
+ 			if(is_pihole)
+ 				printf("Permission error: CAP_CHOWN is missing on the binary\n");
+@@ -549,8 +549,8 @@
+ 		// Install new configuration
+ 		replace_config(&newconf);
+ 
+-		// Print value
+-		writeTOMLvalue(stdout, -1, new_item->t, &new_item->v);
++		if(!service_stdin)
++			writeTOMLvalue(stdout, -1, new_item->t, &new_item->v);
+ 	}
+ 	else
+ 	{
+@@ -558,8 +558,8 @@
+ 		log_debug(DEBUG_CONFIG, "Config item %s: Unchanged", conf_item->k);
+ 		free_config(&newconf, false);
+ 
+-		// Print value
+-		writeTOMLvalue(stdout, -1, conf_item->t, &conf_item->v);
++		if(!service_stdin)
++			writeTOMLvalue(stdout, -1, conf_item->t, &conf_item->v);
+ 
+ 		if(test_only)
+ 		{
+@@ -568,9 +568,40 @@
+ 		}
+ 	}
+ 
+-	putchar('\n');
+-	writeFTLtoml(false, NULL);
+-	return OKAY;
++	if(!service_stdin)
++		putchar('\n');
++	const bool written = writeFTLtoml(false, NULL);
++	return service_stdin && !written ? FAIL : OKAY;
++}
++
++int set_config_from_CLI(const char *key, const char *value, const bool test_only)
++{
++	return set_cli_config(key, value, test_only, false);
++}
++
++int set_openwrt_config_from_stdin(const char *key)
++{
++	if(strcmp(key, "webserver.api.password") != 0 && strcmp(key, "dns.upstreams") != 0)
++	{
++		fputs("Unsupported OpenWrt configuration key.\n", stderr);
++		return KEY_UNKNOWN;
++	}
++
++	char value[4097];
++	const size_t length = fread(value, 1, sizeof(value), stdin);
++	if(ferror(stdin) || length < 2 || length >= sizeof(value) ||
++	   value[length - 1] != '\n' || memchr(value, '\n', length - 1) != NULL ||
++	   memchr(value, '\0', length) != NULL)
++	{
++		explicit_bzero(value, sizeof(value));
++		fputs("Enter one nonempty configuration line of at most 4095 bytes.\n", stderr);
++		return VALUE_INVALID;
++	}
++
++	value[length - 1] = '\0';
++	const int result = set_cli_config(key, value, false, true);
++	explicit_bzero(value, sizeof(value));
++	return result;
+ }
+ 
+ int get_config_from_CLI(const char *key, const bool quiet)
+--- a/src/args.c
++++ b/src/args.c
+@@ -434,6 +434,15 @@
+ 				fprintf(stderr, "Warning: %s could not be parsed.\n"
+ 				                "         The value shown below may not reflect the current configuration.\n",
+ 				        GLOBALTOMLPATH);
++		}
++		if(argc == 4 && strcmp(argv[2], "--openwrt-stdin") == 0)
++		{
++			if(!conf_read)
++			{
++				fputs("Pi-hole configuration could not be loaded. Start the service once and check its log.\n", stderr);
++				exit(EXIT_FAILURE);
++			}
++			exit(set_openwrt_config_from_stdin(argv[3]));
+ 		}
+ 		if(argc > 2 && strcmp(argv[2], "-t") == 0)
+ 		{
+--- a/src/webserver/webserver.c
++++ b/src/webserver/webserver.c
+@@ -684,6 +684,12 @@
+ 
+ void http_init(void)
+ {
++	if(config.webserver.api.pwhash.v.s[0] == '\0')
++	{
++		log_warn("Pi-hole dashboard requires a password. Run pihole setpassword and restart the service.");
++		return;
++	}
++
+ 	// Don't start web server if port is not set
+ 	if(strlen(config.webserver.port.v.s) == 0)
+ 	{
+--- a/src/api/auth.c
++++ b/src/api/auth.c
+@@ -185,8 +185,7 @@
+ // Returns >= 0 for any valid authentication
+ int check_client_auth(struct ftl_conn *api, const bool is_api)
+ {
+-	// When the pwhash is unset, authentication is disabled, but not for
+-	// other websites using the API through a browser on the network
++	// Fail closed even if the password was cleared while the web server was running.
+ 	if(config.webserver.api.pwhash.v.s[0] == '\0')
+ 	{
+ 		if(cross_site_request(api) || !known_host(mg_get_header(api->conn, "Host")))
+@@ -196,9 +195,8 @@
+ 			return API_AUTH_UNAUTHORIZED;
+ 		}
+ 
+-		api->message = "no password set";
+-		add_request_info(api, NULL);
+-		return API_AUTH_EMPTYPASS;
++		api->message = "dashboard password required";
++		return API_AUTH_UNAUTHORIZED;
+ 	}
+ 
+ 	// Does the client provide a session ID?

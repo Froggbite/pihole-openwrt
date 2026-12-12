@@ -1,0 +1,10 @@
+#!/bin/sh
+# Point FTL's web server at the packaged UI (reachable at http://<router>:<web_port>/admin/)
+FTL=/usr/bin/pihole-FTL
+DATA_DIR=$(uci -q get pihole.main.data_dir || echo /etc/pihole)
+
+"$FTL" --config webserver.paths.webroot /usr/share/pihole/www
+"$FTL" --config webserver.paths.webhome /admin/
+chown -R pihole:pihole "$DATA_DIR" 2>/dev/null
+/etc/init.d/pihole-ftl restart
+exit 0
