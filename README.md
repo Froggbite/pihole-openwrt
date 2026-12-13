@@ -32,14 +32,15 @@ make package/pihole/compile V=s
 
 ## Install
 
-Copy the three `.apk` files to the router, then:
+On the router, run:
 
 ```sh
-apk update
-apk add --allow-untrusted ./pihole-ftl-*.apk ./pihole-web-*.apk ./pihole-*.apk
+wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/install.sh | sh
 ```
 
-The install output prints the dashboard password; change it with `pihole setpassword`. The first blocklist download starts about 20 seconds after Pi-hole comes up. Its log is `/var/log/pihole/pihole_updateGravity.log`.
+**[INSTALL.md](INSTALL.md)** walks through it step by step, with updating, uninstalling and troubleshooting.
+
+To install by hand instead, download the `.apk` files from the [latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest) and run `apk add --allow-untrusted ./*.apk`. The first blocklist download starts about 20 seconds after Pi-hole comes up. Its log is `/var/log/pihole/pihole_updateGravity.log`.
 
 ## Configure
 
