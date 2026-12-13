@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -27,7 +27,7 @@ define Package/pihole
   TITLE:=Pi-hole network-wide ad blocking
   URL:=https://pi-hole.net
   DEPENDS:=+pihole-ftl +pihole-web +bash +curl +ca-bundle +jq \
-	+coreutils-mktemp +procd-ujail +ss
+	+coreutils-mktemp +procd-ujail +procd-seccomp +ss +https-dns-proxy
 endef
 
 define Package/pihole/description
@@ -83,6 +83,7 @@ define Package/pihole/install
 	$(INSTALL_BIN) ./files/getent-hosts $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/dhcp-hosts $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/dns-failsafe $(1)/usr/libexec/pihole/
+	$(INSTALL_BIN) ./files/apply-settings $(1)/usr/libexec/pihole/
 
 	$(INSTALL_DIR) $(1)/usr/share/pihole
 	echo "v$(PKG_VERSION)" > $(1)/usr/share/pihole/core.version
@@ -117,6 +118,10 @@ grep -q '# pihole-gravity' /etc/crontabs/root ||
 grep -q '# pihole-failsafe' /etc/crontabs/root ||
 	echo '* * * * * /usr/libexec/pihole/dns-failsafe # pihole-failsafe' \
 		>> /etc/crontabs/root
+# Daily check for a newer package release (shown in the dashboard)
+grep -q '# pihole-updatecheck' /etc/crontabs/root ||
+	echo '37 4 * * * /opt/pihole/updatecheck.sh >/dev/null 2>&1 # pihole-updatecheck' \
+		>> /etc/crontabs/root
 /etc/init.d/cron enable
 /etc/init.d/cron restart
 
@@ -128,8 +133,14 @@ grep -q '# pihole-failsafe' /etc/crontabs/root ||
 # Reinstalled after a firmware upgrade: drop the login reminder
 rm -f /etc/profile.d/pihole-reinstall.sh
 
-port="$$(uci -q get pihole.main.web_port)"
-echo "Pi-hole dashboard: http://$$(uci -q get network.lan.ipaddr | cut -d/ -f1):$${port:-8080}/admin/"
+lan="$$(uci -q get network.lan.ipaddr | cut -d/ -f1)"
+if [ "$$(uci -q get pihole.main.web_https)" = 0 ]; then
+	port="$$(uci -q get pihole.main.web_port)"
+	echo "Pi-hole dashboard: http://$$lan:$${port:-8080}/admin/"
+else
+	echo "Pi-hole dashboard: https://$$lan:8443/admin/"
+	echo "  (self-signed certificate: accept the browser's warning once)"
+fi
 exit 0
 endef
 
@@ -140,9 +151,27 @@ define Package/pihole/prerm
 /etc/init.d/pihole stop
 /etc/init.d/pihole disable
 
-sed -i '/# pihole-gravity$$/d; /# pihole-failsafe$$/d' /etc/crontabs/root 2>/dev/null
+sed -i '/# pihole-[a-z]*$$/d' /etc/crontabs/root 2>/dev/null
 /etc/init.d/cron restart
 rm -rf /tmp/pihole-failsafe /tmp/pihole-failsafe.lock
+
+# Firewall rules added by the force_dns option
+if uci -q get firewall.pihole_dns >/dev/null || uci -q get firewall.pihole_dot >/dev/null; then
+	uci -q delete firewall.pihole_dns
+	uci -q delete firewall.pihole_dot
+	uci commit firewall
+	/etc/init.d/firewall reload
+fi
+
+# Encrypted upstream: the proxy is only Pi-hole's upstream; switch its
+# servers back to plain DNS in case Pi-hole is installed again
+if [ -x /etc/init.d/https-dns-proxy ]; then
+	/etc/init.d/https-dns-proxy stop
+	/etc/init.d/https-dns-proxy disable
+fi
+if [ "$$(pihole-FTL --config -q dns.upstreams 2>/dev/null | tr -d ' "')" = '[127.0.0.1#5053,127.0.0.1#5054]' ]; then
+	pihole-FTL --config dns.upstreams '["9.9.9.9", "1.1.1.1"]' >/dev/null 2>&1
+fi
 
 # Give DNS back to dnsmasq
 if [ "$$(uci -q get pihole.main.takeover_done)" = 1 ]; then

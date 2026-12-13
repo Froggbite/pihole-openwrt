@@ -13,7 +13,8 @@ ftl_set() { [ "$(ftl_get "$1")" = "$2" ] || "$FTL" --config "$1" "$2" >/dev/null
 # installs ours as pihole.apk-new. Add the options it lacks, with defaults.
 touch /etc/config/pihole
 uci -q get pihole.main >/dev/null || uci set pihole.main=pihole
-for opt in enabled=1 web_port=8080 query_db_days=1 dnsmasq_takeover=1 failsafe=1; do
+for opt in enabled=1 web_port=8080 query_db_days=1 dnsmasq_takeover=1 failsafe=1 \
+	force_dns=1 encrypted_dns=1 dnssec=1 web_lan_only=1 web_https=1 update_notice=1; do
 	uci -q get "pihole.main.${opt%%=*}" >/dev/null || uci set "pihole.main.$opt"
 done
 uci commit pihole
@@ -69,10 +70,16 @@ if [ -n "$first_install" ]; then
 	# and statistics come from FTL's database, not from this file
 	ftl_set dns.queryLogging false
 
-	# Default blocklist (~150k domains): gravity imports it on its first run
+	# Default blocklists, imported by gravity on its first run:
+	# StevenBlack (~150k ads and trackers) and, with force_dns, public
+	# encrypted-DNS servers (~3.6k), so browsers fall back to the router.
+	# Later changes to force_dns are applied by apply-settings.
 	if [ ! -s /etc/pihole/gravity.db ] && [ ! -s /etc/pihole/adlists.list ]; then
 		echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" \
 			> /etc/pihole/adlists.list
+		[ "$(uci -q get pihole.main.force_dns)" = 0 ] ||
+			echo "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/doh.txt" \
+				>> /etc/pihole/adlists.list
 	fi
 
 	# Without a password the dashboard would be open to the whole LAN

@@ -26,7 +26,7 @@ The installer checks your router, adds the signed Pi-hole package repository, ex
 
 ## 3. Open the dashboard
 
-Go to the address the installer printed, for example **http://192.168.1.1:8080/admin/**, and log in.
+Go to the address the installer printed, for example **https://192.168.1.1:8443/admin/**, and log in. The router makes its own certificate, so the browser warns the first time ("Your connection is not private" or similar): choose **Advanced → Continue**. The old address with port 8080 forwards there.
 
 Blocking starts on its own once the blocklist has downloaded, about a minute after installing. Your devices need nothing set up, because the router already gives them its DNS. Devices pick up the change the next time they reconnect, or straight away if you toggle their Wi-Fi.
 
@@ -63,6 +63,23 @@ The router goes back to handling DNS itself. The installer asks whether to keep 
 | Restart Pi-hole | `/etc/init.d/pihole restart` |
 | Install without being asked | add `-s -- -y` after `sh` |
 
+## Help build the seccomp filter (optional)
+
+A seccomp filter limits which system calls Pi-hole may make, which makes a security hole in it much harder to use. The list of allowed calls has to come from a real router, so it is recorded first:
+
+```sh
+/etc/init.d/pihole trace          # Pi-hole restarts and records its system calls
+```
+
+Then use Pi-hole normally for about a day. Open the dashboard, browse its pages, and run **Tools → Update Gravity** once. Then stop the recording and look at the file:
+
+```sh
+/etc/init.d/pihole restart        # back to normal; the recording is saved
+cat /etc/pihole/seccomp-trace.json
+```
+
+Send that file's contents (it only lists system call names) in an issue or to whoever maintains your packages. While recording, Pi-hole runs without its jail and as root, so don't leave it in trace mode longer than needed.
+
 ## If something goes wrong
 
 | Problem | Try |
@@ -71,7 +88,9 @@ The router goes back to handling DNS itself. The installer asks whether to keep 
 | Ads show up again for a while | Pi-hole stopped answering and the failsafe took over. `logread -e pihole-failsafe` shows when; it switches back on its own |
 | The installer can't download the signing key or package lists | Check that the router itself is online: `wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/keys/pihole-openwrt.pem` should print a key |
 | `apk update` says UNTRUSTED for the Pi-hole repository | The signing key is missing; run the installer again |
-| The dashboard doesn't open | Make sure you used port **8080**, not 80 (that's LuCI) |
+| The dashboard doesn't open | Use **https://** and port **8443** from a device on the LAN (not 80 or 443, which are LuCI). Just after a reboot, wait a minute: Pi-hole restarts once the LAN is up |
+| A device ignores Pi-hole (ads still show on it) | It may use encrypted DNS to a server not on the blocklist yet; turn off "secure DNS" in its browser or settings |
+| You want the old behaviour back for one feature | Set its option to `0` in `/etc/config/pihole` (see the README), then `/etc/init.d/pihole restart` |
 | You forgot the password | `pihole setpassword` |
 | You want everything back as it was | Run the uninstall command above |
 

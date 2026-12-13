@@ -15,11 +15,13 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 ## How it works
 
 - **DNS and DHCP:** Pi-hole answers DNS on port 53. dnsmasq keeps doing DHCP with its DNS turned off (`port=0`), and tells clients that the router is their DNS server (DHCP option `6,0.0.0.0`). A DHCP hotplug hook writes client hostnames to `/tmp/hosts/pihole-dhcp`, so names like `laptop.lan` still resolve.
-- **Dashboard:** `http://<router>:8080/admin/`. LuCI keeps ports 80 and 443.
+- **Dashboard:** `https://<router>:8443/admin/` (self-signed certificate; the browser warns once). `http://<router>:8080/admin/` redirects there. It answers only on the LAN address and localhost. LuCI keeps ports 80 and 443.
 - **Storage:** settings (`pihole.toml`) and blocklists (`gravity.db`) live in `/etc/pihole` on flash. Query history (`/tmp/pihole/pihole-FTL.db`, 1 day by default) and logs are in RAM, which spares the flash and is cleared on reboot. Writing queries to `pihole.log` is off by default, because that file is never rotated here; the dashboard's query log reads FTL's database instead.
-- **Privileges:** procd runs FTL as the `pihole` user inside a ujail. It gets only four Linux capabilities: binding to low ports, raw sockets, setting its own priority, and changing file ownership. The jail can write only to `/etc/pihole`, `/tmp/pihole`, `/var/log/pihole`, the PID file and `/dev/shm`.
+- **Privileges:** procd runs FTL as the `pihole` user inside a ujail. It gets only two Linux capabilities: binding to low ports and setting its own priority. The jail sees only the folders FTL and the blocklist updater need, read-only, and can write only to `/etc/pihole`, `/tmp/pihole`, `/var/log/pihole`, the PID file and `/dev/shm`.
 - **Blocklists:** StevenBlack's unified list (~150k domains), updated weekly by cron (Sunday 01:59). Very large lists can exhaust the router's 128 MB of RAM.
-- **Upstream DNS:** Quad9 (9.9.9.9) and Cloudflare (1.1.1.1). Change them in the dashboard under Settings → DNS.
+- **Upstream DNS:** Quad9 and Cloudflare over DNS over HTTPS, through `https-dns-proxy` on `127.0.0.1#5053` and `#5054`. DNSSEC is checked. Upstream servers you set in the dashboard (Settings → DNS) are never changed by the package.
+- **All LAN DNS through Pi-hole:** the firewall redirects LAN DNS (port 53) to the router, rejects DNS over TLS (port 853) to the internet, and a blocklist of public DNS-over-HTTPS servers ([HaGeZi](https://github.com/hagezi/dns-blocklists)) makes browsers fall back to the router.
+- **Update notice:** a daily cron job checks this repository for newer Pi-hole versions; the dashboard shows "update available" when there is one.
 - **Updates:** the packages come from a signed apk repository on the `packages` branch (served by raw.githubusercontent.com), so `apk update && apk upgrade pihole pihole-ftl pihole-web` updates Pi-hole. (A bare `apk upgrade` also upgrades all of OpenWrt's packages, which OpenWrt advises against on small routers.) Versions are fixed per release. `pihole -up`, `pihole -r`, `pihole checkout` and `pihole uninstall` print how to use `apk` instead.
 - **DNS failsafe:** every minute, cron checks that Pi-hole answers DNS. After 3 failed checks, dnsmasq answers DNS again (without blocking) and Pi-hole keeps running on port 5354. After 5 good checks there, DNS goes back to Pi-hole. Each switch is logged: `logread -e pihole-failsafe`.
 - **Firmware upgrades:** a sysupgrade that keeps settings also keeps `/etc/pihole`, the signing key and the repository. On the first boot after it, a hook gives DNS back to dnsmasq and leaves a reinstall reminder at SSH login.
@@ -59,6 +61,12 @@ To install by hand instead, add the repository and key yourself (see `add_reposi
 | `query_db_days` | `1` | Days of query history kept (in RAM) |
 | `dnsmasq_takeover` | `1` | Move DNS from dnsmasq to Pi-hole at install |
 | `failsafe` | `1` | Let dnsmasq answer DNS while Pi-hole is down |
+| `force_dns` | `1` | Redirect LAN DNS to Pi-hole, block DNS over TLS and DNS-over-HTTPS servers |
+| `encrypted_dns` | `1` | Ask Quad9 and Cloudflare over HTTPS (https-dns-proxy) |
+| `dnssec` | `1` | Check DNSSEC signatures |
+| `web_lan_only` | `1` | Dashboard only on the LAN address and localhost |
+| `web_https` | `1` | Dashboard over HTTPS on 8443; `web_port` redirects to it |
+| `update_notice` | `1` | Daily check for newer packaged Pi-hole versions |
 
 Everything else is set in the dashboard or with `pihole-FTL --config`.
 
@@ -72,12 +80,12 @@ Removing the packages gives DNS back to dnsmasq and removes the cron jobs. `/etc
 
 ## Tested so far
 
-Confirmed on a Linksys EA6350 v4 with OpenWrt 25.12.6: the build, the jail, the DNS takeover, the dashboard, DHCP hostnames and `pihole status`.
+Confirmed on a Linksys EA6350 v4 with OpenWrt 25.12.6: the build, the jail, the DNS takeover, the dashboard, DHCP hostnames, `pihole status`, the signed repository and the DNS failsafe (fallback and recovery).
 
 Not yet confirmed on hardware:
 
-1. **DNS failsafe:** test it by stopping Pi-hole (`/etc/init.d/pihole stop`) and watching `logread -e pihole-failsafe` for a few minutes.
-2. **Signed repository:** `apk update` should list the Pi-hole repository without an "UNTRUSTED" error.
-3. **Firmware upgrades:** `sysupgrade -l | grep -E 'pihole|apk'` shows what would be kept. A real upgrade has not been tried.
-4. **`pihole -t`:** uses `grep --line-buffered`, which BusyBox lacks.
+1. **Security options (v1.2.0):** the DNS redirect (also over IPv6), the encrypted upstream, DNSSEC, the HTTPS dashboard and the tighter jail.
+2. **Firmware upgrades:** `sysupgrade -l | grep -E 'pihole|apk'` shows what would be kept. A real upgrade has not been tried.
+3. **`pihole -t`:** uses `grep --line-buffered`, which BusyBox lacks.
+4. **`pihole allow`, `deny` and `-q`:** they use the API through `dig`, which OpenWrt does not include. Use the dashboard instead.
 5. **Memory:** check `free` after the blocklist download.

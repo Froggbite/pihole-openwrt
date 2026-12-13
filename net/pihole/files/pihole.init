@@ -15,6 +15,8 @@ LOGDIR=/var/log/pihole
 # FTL's DNS port while the failsafe has given port 53 back to dnsmasq
 # (same value as ALT_PORT in /usr/libexec/pihole/dns-failsafe)
 FAILSAFE_PORT=5354
+# Written by "/etc/init.d/pihole trace" (on flash, so it survives a restart)
+SECCOMP_TRACE=/etc/pihole/seccomp-trace.json
 
 ftl_get() {
 	"$PROG" --config -q "$1" 2>/dev/null
@@ -45,11 +47,10 @@ jail_rw() {
 }
 
 start_service() {
-	local enabled web_port query_db_days failsafe_active
+	local enabled query_db_days failsafe_active
 
 	config_load pihole
 	config_get_bool enabled main enabled 1
-	config_get web_port main web_port 8080
 	config_get query_db_days main query_db_days 1
 	config_get_bool failsafe_active main failsafe_active 0
 	[ "$enabled" = 1 ] || return 0
@@ -60,8 +61,9 @@ start_service() {
 	[ -f "$PIDFILE" ] || : > "$PIDFILE"
 
 	# Settings this package owns. Pi-hole's other settings are left to the
-	# dashboard and pihole.toml.
-	ftl_set webserver.port "${web_port}o,[::]:${web_port}o"
+	# dashboard and pihole.toml. The security options (firewall, encrypted
+	# upstream, DNSSEC, dashboard ports) are applied by apply-settings.
+	/usr/libexec/pihole/apply-settings
 	ftl_set webserver.paths.webroot /usr/share/pihole/www
 	ftl_set webserver.paths.webhome /admin/
 	ftl_set files.database "$RAMDIR/pihole-FTL.db"
@@ -72,29 +74,41 @@ start_service() {
 	chown pihole:pihole "$PIDFILE"
 
 	/usr/libexec/pihole/dhcp-hosts rebuild
-	/opt/pihole/updatecheck.sh >/dev/null 2>&1
+	/opt/pihole/updatecheck.sh --local >/dev/null 2>&1
+
+	local env="TMPDIR=$RAMDIR"
+	# dnsmasq answers DNS for now; the failsafe tests FTL on this port
+	[ "$failsafe_active" = 1 ] && env="$env FTLCONF_dns_port=$FAILSAFE_PORT"
 
 	procd_open_instance ftl
 	procd_set_param command "$PROG" -f
-	if [ "$failsafe_active" = 1 ]; then
-		# dnsmasq answers DNS for now; the failsafe tests FTL on this port
-		procd_set_param env TMPDIR="$RAMDIR" FTLCONF_dns_port="$FAILSAFE_PORT"
-	else
-		procd_set_param env TMPDIR="$RAMDIR"
+	procd_set_param respawn
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+
+	if [ -n "$TRACE_SYSCALLS" ]; then
+		# "/etc/init.d/pihole trace": record every system call FTL and the
+		# tools it starts make, for a seccomp filter. procd runs traced
+		# services without a jail, and capabilities only apply inside one,
+		# so FTL runs as root while tracing. The list is written to
+		# $SECCOMP_FILE when FTL stops (/etc/init.d/pihole restart).
+		procd_set_param env $env SECCOMP_FILE="$SECCOMP_TRACE"
+		procd_close_instance
+		return 0
 	fi
+
+	procd_set_param env $env
 	procd_set_param user pihole
 	procd_set_param group pihole
 	procd_set_param capabilities "$CAPABILITIES"
 	procd_set_param no_new_privs 1
-	procd_set_param respawn
-	procd_set_param stdout 1
-	procd_set_param stderr 1
 
 	# The jail is a private mount namespace (with its own PID namespace).
 	# FTL itself needs little, but the dashboard can run "pihole -g", so the
 	# shell tools, curl and the Pi-hole scripts are mounted read-only.
 	procd_add_jail pihole-ftl log procfs sysfs
-	jail_ro /bin /sbin /lib /usr /opt/pihole /etc/.pihole
+	jail_ro /bin /sbin /lib /usr/bin /usr/sbin /usr/lib /usr/libexec/pihole
+	jail_ro /usr/share/pihole /usr/share/zoneinfo /opt/pihole /etc/.pihole
 	jail_ro /etc/passwd /etc/group /etc/hosts /etc/TZ /etc/ssl
 	jail_ro /etc/resolv.conf /tmp/resolv.conf /tmp/resolv.conf.d
 	jail_ro /tmp/hosts /tmp/dhcp.leases
@@ -110,6 +124,10 @@ start_service() {
 
 service_triggers() {
 	procd_add_reload_trigger pihole
+	# The dashboard binds to the LAN address, which appears after FTL has
+	# started at boot (and changes when the LAN is reconfigured)
+	[ "$(uci -q get pihole.main.web_lan_only)" = 0 ] ||
+		procd_add_interface_trigger "interface.*.up" lan /etc/init.d/pihole restart
 }
 
 reload_service() {

@@ -1,32 +1,22 @@
 {
 	"bounding": [
 		"CAP_NET_BIND_SERVICE",
-		"CAP_NET_RAW",
-		"CAP_SYS_NICE",
-		"CAP_CHOWN"
+		"CAP_SYS_NICE"
 	],
 	"effective": [
 		"CAP_NET_BIND_SERVICE",
-		"CAP_NET_RAW",
-		"CAP_SYS_NICE",
-		"CAP_CHOWN"
+		"CAP_SYS_NICE"
 	],
 	"ambient": [
 		"CAP_NET_BIND_SERVICE",
-		"CAP_NET_RAW",
-		"CAP_SYS_NICE",
-		"CAP_CHOWN"
+		"CAP_SYS_NICE"
 	],
 	"permitted": [
 		"CAP_NET_BIND_SERVICE",
-		"CAP_NET_RAW",
-		"CAP_SYS_NICE",
-		"CAP_CHOWN"
+		"CAP_SYS_NICE"
 	],
 	"inheritable": [
 		"CAP_NET_BIND_SERVICE",
-		"CAP_NET_RAW",
-		"CAP_SYS_NICE",
-		"CAP_CHOWN"
+		"CAP_SYS_NICE"
 	]
 }

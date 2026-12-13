@@ -115,7 +115,9 @@ do_install() {
 		echo "    • Pi-hole answers DNS for your network (port 53)."
 		echo "    • dnsmasq keeps handing out IP addresses (DHCP) only."
 		echo "    • If Pi-hole stops answering, dnsmasq takes over DNS until it is back."
-		echo "    • The Pi-hole dashboard runs on port $(uci -q get pihole.main.web_port 2>/dev/null || echo 8080)."
+		echo "    • All devices on the LAN use Pi-hole, even ones set to another DNS server."
+		echo "    • Pi-hole asks Quad9 and Cloudflare over encrypted DNS (DNS over HTTPS)."
+		echo "    • The dashboard is at https://$(lan_ip):8443/admin/ (LAN only)."
 		echo "    • Removing Pi-hole later puts DNS back the way it was."
 	fi
 
@@ -127,7 +129,12 @@ do_install() {
 
 	port="$(uci -q get pihole.main.web_port)"
 	step "Done"
-	echo "    Dashboard:  http://$(lan_ip):${port:-8080}/admin/"
+	if [ "$(uci -q get pihole.main.web_https)" = 0 ]; then
+		echo "    Dashboard:  http://$(lan_ip):${port:-8080}/admin/"
+	else
+		echo "    Dashboard:  https://$(lan_ip):8443/admin/"
+		echo "                (the browser warns once about the self-signed certificate)"
+	fi
 	if [ "$verb" = Install ]; then
 		echo "    Password:   see the message above, or set one: pihole setpassword"
 		echo "    Blocklists download in about a minute: pihole status"
