@@ -1,0 +1,14 @@
+diff --git a/pihole b/pihole
+--- a/pihole
++++ b/pihole
+@@ -574,8 +574,9 @@
+ 
+ # In the case of alpine running in a container, the USER variable appears to be blank
+ # which prevents the next trap from working correctly. Set it by running whoami
++# (OpenWrt: procd sets no USER and BusyBox has no whoami, but has id -un)
+ if [[ -z ${USER} ]]; then
+-  USER=$(whoami)
++  USER=$(id -un 2>/dev/null || whoami)
+ fi
+ 
+ # Check if the current user is not root and if the command
