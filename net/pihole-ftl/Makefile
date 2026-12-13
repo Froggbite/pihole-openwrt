@@ -31,8 +31,10 @@ export GIT_HASH:=v$(PKG_VERSION)
 export GIT_DATE:=2026-11-11 18:30:30 +0000
 export CI_ARCH:=$(ARCH_PACKAGES)
 
-# FTL's post-build step pipes its checksum through "xxd -r -p", which the SDK
-# image may not have. A small perl shim stands in for it.
+# FTL uses xxd to embed its API docs and Lua scripts ("xxd -i") and to append
+# its checksum ("xxd -r -p"). The SDK only has a limited xxdi.pl as "xxd", so
+# a perl shim covering those modes is put first in PATH and given to CMake.
+XXD:=$(PKG_BUILD_DIR)/.hostbin/xxd
 export PATH:=$(PKG_BUILD_DIR)/.hostbin:$(PATH)
 
 # The binary carries a checksum of itself ("pihole-FTL verify"), which a later
@@ -43,6 +45,7 @@ RSTRIP:=:
 
 CMAKE_OPTIONS += \
 	-DCMAKE_BUILD_TYPE=MinSizeRel \
+	-DRESOURCE_COMPILER=$(XXD) \
 	-DUSE_READLINE=OFF \
 	-DUSE_DBUS=OFF \
 	-DUSE_NFTSET=OFF \
@@ -79,7 +82,7 @@ define Build/Compile
 	$(TARGET_CROSS)strip --strip-all -o $(CMAKE_BINARY_DIR)/pihole-FTL.stripped \
 		$(CMAKE_BINARY_DIR)/pihole-FTL
 	printf 'sha256sum' >> $(CMAKE_BINARY_DIR)/pihole-FTL.stripped
-	sha256sum $(CMAKE_BINARY_DIR)/pihole-FTL.stripped | cut -d ' ' -f 1 | xxd -r -p \
+	sha256sum $(CMAKE_BINARY_DIR)/pihole-FTL.stripped | cut -d ' ' -f 1 | $(XXD) -r -p \
 		>> $(CMAKE_BINARY_DIR)/pihole-FTL.stripped
 endef
 

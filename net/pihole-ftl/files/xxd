@@ -1,8 +1,52 @@
-#!/bin/sh
-# Build-host stand-in for "xxd -r -p" (hex text on stdin -> raw bytes on stdout),
-# the only xxd mode FTL's build uses.
-if [ "$1" != "-r" ] || [ "$2" != "-p" ]; then
-	echo "xxd shim: only 'xxd -r -p' is supported" >&2
-	exit 1
-fi
-exec perl -e 'local $/; my $h = <STDIN>; $h =~ s/\s+//g; binmode STDOUT; print pack("H*", $h);'
+#!/usr/bin/env perl
+# Build-host stand-in for the parts of vim's xxd that FTL's build uses:
+#   xxd -r -p                      hex text on stdin -> raw bytes
+#   xxd -i [-C] [-n NAME] [FILE|-] C array (with declarations when named)
+# The SDK has no real xxd; its "xxd" is a limited xxdi.pl.
+use strict;
+use warnings;
+
+my ($reverse, $plain, $include, $name, $file);
+while (@ARGV) {
+	my $a = shift @ARGV;
+	if    ($a eq '-r') { $reverse = 1 }
+	elsif ($a eq '-p') { $plain = 1 }
+	elsif ($a =~ /^-i(C?)$/) { $include = 1 }
+	elsif ($a eq '-C') { }    # FTL's names are used as given (lowercase)
+	elsif ($a eq '-n') { $name = shift @ARGV }
+	elsif ($a eq '-') { $file = undef }
+	elsif ($a =~ /^-/) { die "xxd shim: unsupported option $a\n" }
+	else { $file = $a }
+}
+
+my $in;
+if (defined $file) { open($in, '<', $file) or die "xxd shim: $file: $!\n" }
+else { $in = \*STDIN }
+binmode $in;
+binmode STDOUT;
+local $/;
+my $data = <$in>;
+$data = '' unless defined $data;
+
+if ($reverse && $plain) {
+	$data =~ s/\s+//g;
+	print pack('H*', $data);
+	exit 0;
+}
+die "xxd shim: only -r -p and -i are supported\n" unless $include;
+
+# Without -n, a named input file gives the variable name, as in xxd
+$name = $file if !defined $name && defined $file;
+my @bytes = map { sprintf('0x%02x', $_) } unpack('C*', $data);
+my @lines;
+push @lines, '  ' . join(', ', splice(@bytes, 0, 12)) while @bytes;
+my $body = @lines ? join(",\n", @lines) . "\n" : '';
+
+if (defined $name) {
+	(my $c = $name) =~ s/[^A-Za-z0-9]/_/g;
+	$c = "__$c" if $c =~ /^[0-9]/;
+	print "unsigned char ${c}[] = {\n${body}};\n";
+	print "unsigned int ${c}_len = " . length($data) . ";\n";
+} else {
+	print $body;
+}
