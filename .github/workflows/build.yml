@@ -69,3 +69,25 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.apk
+
+      # install.sh downloads from this copy via raw.githubusercontent.com,
+      # because release downloads (github.com) are unreachable on some networks
+      - name: Copy packages to the packages branch
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git fetch --depth 1 origin packages; then
+            git worktree add mirror FETCH_HEAD
+          else
+            git worktree add --detach mirror
+            git -C mirror checkout --orphan packages
+            git -C mirror rm -rfq .
+          fi
+          rm -rf "mirror/$tag"
+          mkdir -p "mirror/$tag"
+          cp dist/*.apk "mirror/$tag/"
+          git -C mirror add -A "$tag"
+          git -C mirror diff --cached --quiet || git -C mirror commit -m "Packages for $tag"
+          git -C mirror push origin HEAD:refs/heads/packages

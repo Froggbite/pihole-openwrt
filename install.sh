@@ -86,7 +86,19 @@ download() {
 		die "Could not reach GitHub. Check the router's internet connection."
 
 	name="$(jsonfilter -i "$WORKDIR/release.json" -e '@.tag_name')"
-	urls="$(jsonfilter -i "$WORKDIR/release.json" -e '@.assets[*].browser_download_url' | grep '\.apk$')"
+	[ -n "$name" ] || die "GitHub did not return a release."
+
+	# Download from the copy on the "packages" branch, served by
+	# raw.githubusercontent.com. Release downloads go through github.com,
+	# which some networks cannot reach even though the API works.
+	urls=""
+	if wget -qO "$WORKDIR/files.json" \
+		"https://api.github.com/repos/$REPO/contents/$name?ref=packages"; then
+		urls="$(jsonfilter -i "$WORKDIR/files.json" -e '@[*].download_url' | grep '\.apk$')"
+	fi
+	# No copy (older release): use the release's own download links
+	[ -n "$urls" ] || urls="$(jsonfilter -i "$WORKDIR/release.json" \
+		-e '@.assets[*].browser_download_url' | grep '\.apk$')"
 	[ -n "$urls" ] || die "Release $name has no packages to install."
 	ok "Found $name"
 
