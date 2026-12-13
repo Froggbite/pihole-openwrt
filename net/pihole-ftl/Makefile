@@ -56,7 +56,7 @@ define Package/pihole-ftl
   TITLE:=Pi-hole FTL: DNS engine, database and web/API server
   URL:=https://github.com/pi-hole/FTL
   DEPENDS:=+libgmp +libnettle +libidn2 +libmbedtls
-  USERID:=pihole=453:pihole=453
+  USERID:=pihole:pihole
 endef
 
 define Package/pihole-ftl/description
