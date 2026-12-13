@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=3
+PKG_RELEASE:=4
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -82,6 +82,7 @@ define Package/pihole/install
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/as-pihole $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/getent-hosts $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/dhcp-hosts $(1)/usr/libexec/pihole/
+	$(INSTALL_BIN) ./files/dns-failsafe $(1)/usr/libexec/pihole/
 
 	$(INSTALL_DIR) $(1)/usr/share/pihole
 	echo "v$(PKG_VERSION)" > $(1)/usr/share/pihole/core.version
@@ -94,6 +95,12 @@ define Package/pihole/install
 	$(INSTALL_DATA) ./files/pihole-ftl.json $(1)/etc/capabilities/pihole-ftl.json
 	$(INSTALL_BIN) ./files/pihole.defaults $(1)/etc/uci-defaults/90-pihole
 	$(INSTALL_DATA) ./files/pihole.hotplug $(1)/etc/hotplug.d/dhcp/50-pihole
+
+	# Firmware upgrades: what sysupgrade keeps, and the hook that gives DNS
+	# back to dnsmasq when the upgrade has removed the packages
+	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d $(1)/etc/hotplug.d/iface
+	$(INSTALL_DATA) ./files/pihole.keep $(1)/lib/upgrade/keep.d/pihole
+	$(INSTALL_DATA) ./files/pihole-restore.hotplug $(1)/etc/hotplug.d/iface/99-pihole-restore
 endef
 
 # Runs after OpenWrt's default_postinst (uci-defaults, enable + start service)
@@ -106,6 +113,10 @@ touch /etc/crontabs/root
 grep -q '# pihole-gravity' /etc/crontabs/root ||
 	echo '59 1 * * 0 /usr/bin/pihole updateGravity >/var/log/pihole/pihole_updateGravity.log 2>&1 # pihole-gravity' \
 		>> /etc/crontabs/root
+# DNS failsafe check, every minute
+grep -q '# pihole-failsafe' /etc/crontabs/root ||
+	echo '* * * * * /usr/libexec/pihole/dns-failsafe # pihole-failsafe' \
+		>> /etc/crontabs/root
 /etc/init.d/cron enable
 /etc/init.d/cron restart
 
@@ -113,6 +124,9 @@ grep -q '# pihole-gravity' /etc/crontabs/root ||
 # takes port 53
 /etc/init.d/dnsmasq restart
 /etc/init.d/pihole restart
+
+# Reinstalled after a firmware upgrade: drop the login reminder
+rm -f /etc/profile.d/pihole-reinstall.sh
 
 port="$$(uci -q get pihole.main.web_port)"
 echo "Pi-hole dashboard: http://$$(uci -q get network.lan.ipaddr | cut -d/ -f1):$${port:-8080}/admin/"
@@ -126,8 +140,9 @@ define Package/pihole/prerm
 /etc/init.d/pihole stop
 /etc/init.d/pihole disable
 
-sed -i '/# pihole-gravity$$/d' /etc/crontabs/root 2>/dev/null
+sed -i '/# pihole-gravity$$/d; /# pihole-failsafe$$/d' /etc/crontabs/root 2>/dev/null
 /etc/init.d/cron restart
+rm -rf /tmp/pihole-failsafe /tmp/pihole-failsafe.lock
 
 # Give DNS back to dnsmasq
 if [ "$$(uci -q get pihole.main.takeover_done)" = 1 ]; then
@@ -141,6 +156,7 @@ if [ "$$(uci -q get pihole.main.takeover_done)" = 1 ]; then
 	uci commit dhcp
 	uci -q delete pihole.main.takeover_done
 	uci -q delete pihole.main.saved_dnsmasq_port
+	uci -q delete pihole.main.failsafe_active
 	uci commit pihole
 fi
 rm -f /tmp/hosts/pihole-dhcp

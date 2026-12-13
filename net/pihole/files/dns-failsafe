@@ -1,0 +1,95 @@
+#!/bin/sh
+# Pi-hole DNS failsafe, run every minute by cron.
+# SPDX-License-Identifier: EUPL-1.2
+#
+# If Pi-hole stops answering DNS, dnsmasq takes DNS (port 53) back so the
+# network keeps working. Pi-hole then keeps running on a spare port, and once
+# it answers there again, DNS is handed back to it.
+#
+#   normal mode:   FTL on 53, dnsmasq DHCP only (port 0)
+#   fallback mode: dnsmasq on 53, FTL on $ALT_PORT (pihole.main.failsafe_active=1)
+
+FAIL_LIMIT=3      # failed checks in a row before falling back
+RECOVER_LIMIT=5   # good checks in a row before handing DNS back
+ALT_PORT=5354     # FTL's port while dnsmasq has 53 (also used by pihole.init)
+STATE=${PIHOLE_FAILSAFE_STATE:-/tmp/pihole-failsafe}
+LOCK=$STATE.lock
+
+log() { logger -t pihole-failsafe "$*"; }
+
+opt() { uci -q get "pihole.main.$1"; }
+
+# FTL answers pi.hole itself, so an internet outage is not a failure
+dns_ok() {
+	nslookup -port="$1" -timeout=2 -retry=1 pi.hole 127.0.0.1 >/dev/null 2>&1
+}
+
+count() {
+	local n
+	n=$(cat "$STATE/$1" 2>/dev/null)
+	n=$(( ${n:-0} + 1 ))
+	echo "$n" > "$STATE/$1"
+	echo "$n"
+}
+
+reset() { rm -f "$STATE/fails" "$STATE/goods"; }
+
+set_dnsmasq_port() {
+	if [ -n "$1" ]; then
+		uci set dhcp.@dnsmasq[0].port="$1"
+	else
+		uci -q delete dhcp.@dnsmasq[0].port
+	fi
+	uci commit dhcp
+}
+
+fall_back() {
+	# Give DNS back to dnsmasq on its original port (53 unless set otherwise)
+	set_dnsmasq_port "$(opt saved_dnsmasq_port)"
+	uci set pihole.main.failsafe_active=1
+	uci commit pihole
+	/etc/init.d/dnsmasq restart
+	# Restarted with failsafe_active=1, FTL moves to $ALT_PORT
+	/etc/init.d/pihole restart
+	log "Pi-hole did not answer DNS $FAIL_LIMIT times in a row; dnsmasq answers DNS now (blocking is off). Pi-hole keeps running on port $ALT_PORT and gets DNS back once it answers again."
+}
+
+recover() {
+	set_dnsmasq_port 0
+	uci -q delete pihole.main.failsafe_active
+	uci commit pihole
+	/etc/init.d/dnsmasq restart
+	/etc/init.d/pihole restart
+	log "Pi-hole answered DNS $RECOVER_LIMIT times in a row; it answers DNS again (blocking is on)."
+}
+
+[ "$(opt enabled)" = 0 ] && exit 0
+[ "$(opt failsafe)" = 0 ] && exit 0
+[ "$(opt takeover_done)" = 1 ] || exit 0
+
+# Give the services time to start after boot
+uptime_s=$(cut -d. -f1 /proc/uptime)
+[ "${uptime_s:-0}" -ge 120 ] || exit 0
+
+mkdir -p "$STATE"
+# A lock older than 5 minutes was left by a run that was killed
+find "$LOCK" -maxdepth 0 -mmin +5 -exec rmdir {} \; 2>/dev/null
+mkdir "$LOCK" 2>/dev/null || exit 0
+trap 'rmdir "$LOCK"' EXIT
+
+if [ "$(opt failsafe_active)" = 1 ]; then
+	if dns_ok "$ALT_PORT"; then
+		rm -f "$STATE/fails"
+		[ "$(count goods)" -ge "$RECOVER_LIMIT" ] && { reset; recover; }
+	else
+		rm -f "$STATE/goods"
+	fi
+else
+	if dns_ok 53; then
+		reset
+	else
+		rm -f "$STATE/goods"
+		[ "$(count fails)" -ge "$FAIL_LIMIT" ] && { reset; fall_back; }
+	fi
+fi
+exit 0

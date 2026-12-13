@@ -1,0 +1,8 @@
+# Kept by sysupgrade ("keep settings"): Pi-hole's settings, blocklists and
+# password, the package signing key and repository, and the hook that gives
+# DNS back to dnsmasq after the upgrade. /etc/config/pihole is kept as a
+# conffile.
+/etc/pihole/
+/etc/apk/keys/pihole-openwrt.pem
+/etc/apk/repositories.d/pihole.list
+/etc/hotplug.d/iface/99-pihole-restore

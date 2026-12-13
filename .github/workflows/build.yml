@@ -24,6 +24,18 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Releases are installed from a signed repository: never publish one
+      # without the key (pull requests and other branches build unsigned)
+      - name: Check the signing key
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          [ -n "$APK_SIGNING_KEY" ] || {
+            echo "::error::The APK_SIGNING_KEY secret is not set; releases must be signed."
+            exit 1
+          }
+
       - name: Build with the OpenWrt SDK
         uses: openwrt/gh-action-sdk@main
         env:
@@ -34,18 +46,25 @@ jobs:
           NO_REFRESH_CHECK: 1
           BUILD_LOG: 1
           V: s
+          # Build the repository index (packages.adb), signed with this key
+          INDEX: 1
+          PRIVATE_KEY: ${{ secrets.APK_SIGNING_KEY }}
 
       - name: Collect packages
         run: |
           mkdir -p dist
-          # Only this feed's packages; the SDK also leaves built dependencies here
-          find bin/packages -path '*/pihole/*.apk' -exec cp {} dist/ \;
+          # Only this feed's packages and index; the SDK also leaves built
+          # dependencies under bin/packages
+          dir="$(dirname "$(find bin/packages -path '*/pihole/pihole-[0-9]*.apk' | head -n 1)")"
+          cp "$dir"/*.apk "$dir/packages.adb" dist/
+          # The package architecture (e.g. mipsel_24kc) names the repository
+          echo "PKG_ARCH=$(basename "$(dirname "$dir")")" >> "$GITHUB_ENV"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
           name: pihole-${{ matrix.arch }}
-          path: dist/*.apk
+          path: dist/
 
       - uses: actions/upload-artifact@v7
         if: failure()
@@ -70,9 +89,12 @@ jobs:
         with:
           files: dist/*.apk
 
-      # install.sh downloads from this copy via raw.githubusercontent.com,
-      # because release downloads (github.com) are unreachable on some networks
-      - name: Copy packages to the packages branch
+      # The apk repository that install.sh adds:
+      #   https://raw.githubusercontent.com/<repo>/packages/<arch>/packages.adb
+      # It is served by raw.githubusercontent.com because release downloads
+      # (github.com) are unreachable on some networks. <arch>/ always holds
+      # the latest release; <tag>/ keeps each release's packages.
+      - name: Publish to the packages repository
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           tag="${GITHUB_REF_NAME}"
@@ -85,9 +107,11 @@ jobs:
             git -C mirror checkout --orphan packages
             git -C mirror rm -rfq .
           fi
-          rm -rf "mirror/$tag"
-          mkdir -p "mirror/$tag"
-          cp dist/*.apk "mirror/$tag/"
-          git -C mirror add -A "$tag"
-          git -C mirror diff --cached --quiet || git -C mirror commit -m "Packages for $tag"
+          for d in "$tag" "$PKG_ARCH"; do
+            rm -rf "mirror/$d"
+            mkdir -p "mirror/$d"
+            cp dist/* "mirror/$d/"
+            git -C mirror add -A "$d"
+          done
+          git -C mirror diff --cached --quiet || git -C mirror commit -m "Packages for $tag ($PKG_ARCH)"
           git -C mirror push origin HEAD:refs/heads/packages

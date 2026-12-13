@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs on every interface "up" event. It does nothing while Pi-hole is
+# installed. After a firmware upgrade (sysupgrade keeps this file, see
+# /lib/upgrade/keep.d/pihole, but not the packages) it gives DNS back to
+# dnsmasq, says how to reinstall, and deletes itself.
+# SPDX-License-Identifier: EUPL-1.2
+
+[ -x "${PIHOLE_FTL:-/usr/bin/pihole-FTL}" ] && exit 0
+[ "$ACTION" = ifup ] || exit 0
+
+if [ "$(uci -q get pihole.main.takeover_done)" = 1 ]; then
+	port="$(uci -q get pihole.main.saved_dnsmasq_port)"
+	if [ -n "$port" ]; then
+		uci set dhcp.@dnsmasq[0].port="$port"
+	else
+		uci -q delete dhcp.@dnsmasq[0].port
+	fi
+	uci -q del_list dhcp.lan.dhcp_option='6,0.0.0.0'
+	uci commit dhcp
+	uci -q delete pihole.main.takeover_done
+	uci -q delete pihole.main.failsafe_active
+	uci commit pihole
+	/etc/init.d/dnsmasq restart
+fi
+
+# Cron jobs that call the removed pihole commands
+[ -f /etc/crontabs/root ] && sed -i '/# pihole-[a-z]*$/d' /etc/crontabs/root
+
+msg="Pi-hole was removed by a firmware upgrade; its settings were kept and dnsmasq answers DNS for now. Reinstall: wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/install.sh | sh"
+logger -t pihole "$msg"
+mkdir -p /etc/profile.d
+printf 'echo "%s"\n' "$msg" > /etc/profile.d/pihole-reinstall.sh
+
+# hotplug-call sources this file, so $0 is not its path
+rm -f "${PIHOLE_RESTORE_HOOK:-/etc/hotplug.d/iface/99-pihole-restore}"
+exit 0

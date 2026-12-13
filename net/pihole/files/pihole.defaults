@@ -13,17 +13,22 @@ ftl_set() { [ "$(ftl_get "$1")" = "$2" ] || "$FTL" --config "$1" "$2" >/dev/null
 # installs ours as pihole.apk-new. Add the options it lacks, with defaults.
 touch /etc/config/pihole
 uci -q get pihole.main >/dev/null || uci set pihole.main=pihole
-for opt in enabled=1 web_port=8080 query_db_days=1 dnsmasq_takeover=1; do
+for opt in enabled=1 web_port=8080 query_db_days=1 dnsmasq_takeover=1 failsafe=1; do
 	uci -q get "pihole.main.${opt%%=*}" >/dev/null || uci set "pihole.main.$opt"
 done
 uci commit pihole
 rm -f /etc/config/pihole.apk-new
 
 # --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole ---------------------
+# Not while the DNS failsafe has given port 53 back to dnsmasq on purpose:
+# it hands DNS back to Pi-hole itself once Pi-hole answers again.
 if [ "$(uci -q get pihole.main.dnsmasq_takeover)" = 1 ] &&
+	[ "$(uci -q get pihole.main.failsafe_active)" != 1 ] &&
 	[ "$(uci -q get dhcp.@dnsmasq[0].port)" != 0 ]; then
-	# Remember the old setting so removal can restore it exactly
-	uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
+	# Remember the old setting so removal can restore it exactly (only the
+	# first time: after that, dnsmasq's port is not the original one)
+	[ "$(uci -q get pihole.main.takeover_done)" = 1 ] ||
+		uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
 	uci set dhcp.@dnsmasq[0].port='0'
 	# The router itself keeps resolving via 127.0.0.1, which is now Pi-hole
 	uci set dhcp.@dnsmasq[0].localuse='1'

@@ -8,12 +8,14 @@
 #   uninstall   remove Pi-hole and give DNS back to dnsmasq
 #   -y          do not ask for confirmation
 #
-# The packages come from this repository's GitHub releases: the latest one,
-# or the one named by TAG=v1.2.3. Nothing version-specific is written here.
+# The packages come from a signed apk repository on this project's
+# "packages" branch. The installer adds that repository and its public key,
+# so later updates also work with: apk update && apk upgrade
 
 REPO="${REPO:-Froggbite/pihole-openwrt}"
-TAG="${TAG:-latest}"
-WORKDIR=/tmp/pihole-install
+RAW="https://raw.githubusercontent.com/$REPO"
+KEY=/etc/apk/keys/pihole-openwrt.pem
+REPO_LIST=/etc/apk/repositories.d/pihole.list
 PACKAGES="pihole pihole-web pihole-ftl"
 
 action=install
@@ -55,7 +57,9 @@ check_system() {
 	[ "$(id -u)" = 0 ] || die "Run this as root."
 	command -v apk >/dev/null || die "apk not found: OpenWrt 25.12 or newer is needed."
 	. /etc/openwrt_release
-	ok "$DISTRIB_DESCRIPTION ($(apk --print-arch 2>/dev/null))"
+	ARCH="$(cat /etc/apk/arch 2>/dev/null)"
+	[ -n "$ARCH" ] || die "Could not read the package architecture (/etc/apk/arch)."
+	ok "$DISTRIB_DESCRIPTION ($ARCH)"
 
 	ram_mb=$(awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
 	if [ "$ram_mb" -lt 100 ]; then
@@ -74,52 +78,34 @@ check_system() {
 	[ -n "$free_mb" ] && ok "${free_mb} MB free on flash"
 }
 
-# --- Download the release ----------------------------------------------------
-download() {
-	if [ "$TAG" = latest ]; then
-		api="https://api.github.com/repos/$REPO/releases/latest"
-	else
-		api="https://api.github.com/repos/$REPO/releases/tags/$TAG"
-	fi
+# --- Package repository --------------------------------------------------------
+add_repository() {
+	step "Adding the Pi-hole package repository"
+	# Public key: apk refuses packages whose index it does not sign
+	mkdir -p "${KEY%/*}" "${REPO_LIST%/*}"
+	wget -qO "$KEY.tmp" "$RAW/main/keys/pihole-openwrt.pem" &&
+		grep -q 'BEGIN PUBLIC KEY' "$KEY.tmp" ||
+		{ rm -f "$KEY.tmp"; die "Could not download the signing key. Check the router's internet connection."; }
+	mv "$KEY.tmp" "$KEY"
+	ok "Signing key: $KEY"
 
-	step "Looking up the $TAG release of $REPO"
-	rm -rf "$WORKDIR"
-	mkdir -p "$WORKDIR"
-	wget -qO "$WORKDIR/release.json" "$api" ||
-		die "Could not reach GitHub. Check the router's internet connection."
+	echo "$RAW/packages/$ARCH/packages.adb" > "$REPO_LIST"
+	ok "Repository: $REPO_LIST"
 
-	name="$(jsonfilter -i "$WORKDIR/release.json" -e '@.tag_name')"
-	[ -n "$name" ] || die "GitHub did not return a release."
-
-	# Download from the copy on the "packages" branch, served by
-	# raw.githubusercontent.com. Release downloads go through github.com,
-	# which some networks cannot reach even though the API works.
-	urls=""
-	if wget -qO "$WORKDIR/files.json" \
-		"https://api.github.com/repos/$REPO/contents/$name?ref=packages"; then
-		urls="$(jsonfilter -i "$WORKDIR/files.json" -e '@[*].download_url' | grep '\.apk$')"
-	fi
-	# No copy (older release): use the release's own download links
-	[ -n "$urls" ] || urls="$(jsonfilter -i "$WORKDIR/release.json" \
-		-e '@.assets[*].browser_download_url' | grep '\.apk$')"
-	[ -n "$urls" ] || die "Release $name has no packages to install."
-	ok "Found $name"
-
-	step "Downloading packages"
-	for url in $urls; do
-		file="$WORKDIR/${url##*/}"
-		if ! wget -O "$file" "$url" 2>"$WORKDIR/wget.log"; then
-			sed 's/^/    /' "$WORKDIR/wget.log" >&2
-			die "Download failed: $url"
-		fi
-		ok "${url##*/}"
-	done
+	apk update >/dev/null 2>/tmp/pihole-apk.log || {
+		sed 's/^/    /' /tmp/pihole-apk.log >&2
+		die "apk could not read the package lists (see above)."
+	}
+	rm -f /tmp/pihole-apk.log
+	version="$(apk search -x pihole 2>/dev/null | head -n 1)"
+	[ -n "$version" ] || die "No Pi-hole packages for $ARCH in the repository."
+	ok "Available: $version"
 }
 
 # --- Install / update --------------------------------------------------------
 do_install() {
 	check_system
-	download
+	add_repository
 
 	if installed; then
 		verb="Update"
@@ -128,6 +114,7 @@ do_install() {
 		step "What will change"
 		echo "    • Pi-hole answers DNS for your network (port 53)."
 		echo "    • dnsmasq keeps handing out IP addresses (DHCP) only."
+		echo "    • If Pi-hole stops answering, dnsmasq takes over DNS until it is back."
 		echo "    • The Pi-hole dashboard runs on port $(uci -q get pihole.main.web_port 2>/dev/null || echo 8080)."
 		echo "    • Removing Pi-hole later puts DNS back the way it was."
 	fi
@@ -135,9 +122,8 @@ do_install() {
 	confirm "$verb Pi-hole now?" || die "Cancelled, nothing was changed."
 
 	step "${verb}ing"
-	# The packages are not signed, so apk needs --allow-untrusted
-	apk add --allow-untrusted "$WORKDIR"/*.apk || die "apk could not install the packages (see the messages above)."
-	rm -rf "$WORKDIR"
+	# -u: also turns installs from downloaded files (v1.0.x) into repository ones
+	apk add -u $PACKAGES || die "apk could not install the packages (see the messages above)."
 
 	port="$(uci -q get pihole.main.web_port)"
 	step "Done"
@@ -146,6 +132,7 @@ do_install() {
 		echo "    Password:   see the message above, or set one: pihole setpassword"
 		echo "    Blocklists download in about a minute: pihole status"
 	fi
+	echo "    Updates:    apk update && apk upgrade  (or run this installer again)"
 }
 
 # --- Uninstall ---------------------------------------------------------------
@@ -155,7 +142,8 @@ do_uninstall() {
 
 	step "Removing Pi-hole"
 	apk del $PACKAGES || die "apk could not remove the packages."
-	ok "Packages removed, dnsmasq answers DNS again"
+	rm -f "$KEY" "$REPO_LIST" /etc/profile.d/pihole-reinstall.sh
+	ok "Packages and repository removed, dnsmasq answers DNS again"
 
 	if [ -d /etc/pihole ] && confirm "Also delete Pi-hole's settings and blocklists (/etc/pihole)?"; then
 		rm -rf /etc/pihole /etc/.pihole

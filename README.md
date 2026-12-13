@@ -20,7 +20,9 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 - **Privileges:** procd runs FTL as the `pihole` user inside a ujail. It gets only four Linux capabilities: binding to low ports, raw sockets, setting its own priority, and changing file ownership. The jail can write only to `/etc/pihole`, `/tmp/pihole`, `/var/log/pihole`, the PID file and `/dev/shm`.
 - **Blocklists:** StevenBlack's unified list (~150k domains), updated weekly by cron (Sunday 01:59). Very large lists can exhaust the router's 128 MB of RAM.
 - **Upstream DNS:** Quad9 (9.9.9.9) and Cloudflare (1.1.1.1). Change them in the dashboard under Settings → DNS.
-- **Updates:** versions are fixed per package release. `pihole -up`, `pihole -r`, `pihole checkout` and `pihole uninstall` print how to use `apk` instead.
+- **Updates:** the packages come from a signed apk repository on the `packages` branch (served by raw.githubusercontent.com), so `apk update && apk upgrade` updates Pi-hole. Versions are fixed per release. `pihole -up`, `pihole -r`, `pihole checkout` and `pihole uninstall` print how to use `apk` instead.
+- **DNS failsafe:** every minute, cron checks that Pi-hole answers DNS. After 3 failed checks, dnsmasq answers DNS again (without blocking) and Pi-hole keeps running on port 5354. After 5 good checks there, DNS goes back to Pi-hole. Each switch is logged: `logread -e pihole-failsafe`.
+- **Firmware upgrades:** a sysupgrade that keeps settings also keeps `/etc/pihole`, the signing key and the repository. On the first boot after it, a hook gives DNS back to dnsmasq and leaves a reinstall reminder at SSH login.
 
 ## Build
 
@@ -44,7 +46,7 @@ wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/instal
 
 **[INSTALL.md](INSTALL.md)** walks through it step by step, with updating, uninstalling and troubleshooting.
 
-To install by hand instead, download the `.apk` files from the [latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest) and run `apk add --allow-untrusted ./*.apk`. The first blocklist download starts about 20 seconds after Pi-hole comes up. Its log is `/var/log/pihole/pihole_updateGravity.log`.
+To install by hand instead, add the repository and key yourself (see `add_repository` in `install.sh`), or download the `.apk` files from the [latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest) and run `apk add --allow-untrusted ./*.apk` (unsigned this way, and without updates through `apk upgrade`). The first blocklist download starts about 20 seconds after Pi-hole comes up. Its log is `/var/log/pihole/pihole_updateGravity.log`.
 
 ## Configure
 
@@ -56,6 +58,7 @@ To install by hand instead, download the `.apk` files from the [latest release](
 | `web_port` | `8080` | Dashboard port |
 | `query_db_days` | `1` | Days of query history kept (in RAM) |
 | `dnsmasq_takeover` | `1` | Move DNS from dnsmasq to Pi-hole at install |
+| `failsafe` | `1` | Let dnsmasq answer DNS while Pi-hole is down |
 
 Everything else is set in the dashboard or with `pihole-FTL --config`.
 
@@ -65,13 +68,16 @@ Everything else is set in the dashboard or with `pihole-FTL --config`.
 apk del pihole pihole-web pihole-ftl
 ```
 
-Removing the packages gives DNS back to dnsmasq and removes the cron job. `/etc/pihole` is left in place; delete it yourself if you no longer want it.
+Removing the packages gives DNS back to dnsmasq and removes the cron jobs. `/etc/pihole` is left in place; delete it yourself if you no longer want it.
 
-## Untested on hardware
+## Tested so far
 
-These packages have not been run on the router yet. Check these first:
+Confirmed on a Linksys EA6350 v4 with OpenWrt 25.12.6: the build, the jail, the DNS takeover, the dashboard, DHCP hostnames and `pihole status`.
 
-1. **The FTL build:** Pi-hole doesn't build for MIPS/musl, so the first CI run may hit compile errors.
-2. **The jail:** if FTL won't start, `logread -e pihole` shows the error. A missing mount is the most likely cause. To rule out the jail, comment out the `procd_add_jail` and `jail_*` lines in `/etc/init.d/pihole`. Running that way is less secure.
-3. **BusyBox tools:** gravity and the `pihole` command were written for GNU tools. `mktemp` is covered by `coreutils-mktemp`. `pihole -t` uses `grep --line-buffered`, which BusyBox lacks. `pihole status` gets `ss` from the `ss` package; `tput` is optional.
-4. **Memory:** check `free` after the blocklist download.
+Not yet confirmed on hardware:
+
+1. **DNS failsafe:** test it by stopping Pi-hole (`/etc/init.d/pihole stop`) and watching `logread -e pihole-failsafe` for a few minutes.
+2. **Signed repository:** `apk update` should list the Pi-hole repository without an "UNTRUSTED" error.
+3. **Firmware upgrades:** `sysupgrade -l | grep -E 'pihole|apk'` shows what would be kept. A real upgrade has not been tried.
+4. **`pihole -t`:** uses `grep --line-buffered`, which BusyBox lacks.
+5. **Memory:** check `free` after the blocklist download.

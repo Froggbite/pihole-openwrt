@@ -20,7 +20,7 @@ Use your router's address if it isn't `192.168.1.1`.
 wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/install.sh | sh
 ```
 
-The installer checks your router, downloads the latest release, explains what it will change, and asks before changing anything.
+The installer checks your router, adds the signed Pi-hole package repository, explains what it will change, and asks before changing anything.
 
 **Write down the password** it prints (`Pi-hole dashboard password: ...`).
 
@@ -34,7 +34,15 @@ Blocking starts on its own once the blocklist has downloaded, about a minute aft
 
 ## Update
 
-Run the same command again. It installs the newest release and keeps your settings.
+```sh
+apk update && apk upgrade
+```
+
+Running the installer again does the same. Your settings are kept.
+
+## After a firmware upgrade
+
+Upgrading OpenWrt removes Pi-hole's packages. If you keep settings during the upgrade (the default), your Pi-hole settings, blocklists and password are kept, and the router answers DNS itself until you reinstall. When you next log in over SSH, it reminds you to run the install command again.
 
 ## Uninstall
 
@@ -59,8 +67,10 @@ The router goes back to handling DNS itself. The installer asks whether to keep 
 
 | Problem | Try |
 |---|---|
-| Websites stop loading | Run `/etc/init.d/pihole restart`, then `logread -e pihole` to see why it stopped |
-| The installer says "Could not reach GitHub" | Check that the router itself is online: `ping -c 3 github.com` |
+| Websites stop loading | Within 3 minutes the router answers DNS itself until Pi-hole recovers. Run `/etc/init.d/pihole restart`, then `logread -e pihole` to see why it stopped |
+| Ads show up again for a while | Pi-hole stopped answering and the failsafe took over. `logread -e pihole-failsafe` shows when; it switches back on its own |
+| The installer can't download the signing key or package lists | Check that the router itself is online: `wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/keys/pihole-openwrt.pem` should print a key |
+| `apk update` says UNTRUSTED for the Pi-hole repository | The signing key is missing; run the installer again |
 | The dashboard doesn't open | Make sure you used port **8080**, not 80 (that's LuCI) |
 | You forgot the password | `pihole setpassword` |
 | You want everything back as it was | Run the uninstall command above |
