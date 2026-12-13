@@ -1,12 +1,27 @@
 #!/bin/sh
-# One-time setup when the pihole package is installed (or on first boot of an
-# image that contains it). OpenWrt deletes this file after it succeeds.
+# Setup run each time the pihole package is installed or upgraded (and on
+# first boot of an image that contains it). OpenWrt deletes it afterwards.
+# Every step checks first, so running it again changes nothing.
 
 FTL=/usr/bin/pihole-FTL
 
+ftl_get() { "$FTL" --config -q "$1" 2>/dev/null; }
+ftl_set() { [ "$(ftl_get "$1")" = "$2" ] || "$FTL" --config "$1" "$2" >/dev/null; }
+
+# --- /etc/config/pihole: fill in anything missing ---------------------------
+# An existing file (e.g. from an older Pi-hole package) is kept by apk, which
+# installs ours as pihole.apk-new. Add the options it lacks, with defaults.
+touch /etc/config/pihole
+uci -q get pihole.main >/dev/null || uci set pihole.main=pihole
+for opt in enabled=1 web_port=8080 query_db_days=1 dnsmasq_takeover=1; do
+	uci -q get "pihole.main.${opt%%=*}" >/dev/null || uci set "pihole.main.$opt"
+done
+uci commit pihole
+rm -f /etc/config/pihole.apk-new
+
 # --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole ---------------------
 if [ "$(uci -q get pihole.main.dnsmasq_takeover)" = 1 ] &&
-	[ "$(uci -q get pihole.main.takeover_done)" != 1 ]; then
+	[ "$(uci -q get dhcp.@dnsmasq[0].port)" != 0 ]; then
 	# Remember the old setting so removal can restore it exactly
 	uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
 	uci set dhcp.@dnsmasq[0].port='0'
@@ -21,27 +36,33 @@ if [ "$(uci -q get pihole.main.dnsmasq_takeover)" = 1 ] &&
 	uci commit pihole
 fi
 
-# --- Pi-hole defaults, first install only ----------------------------------
-if [ ! -f /etc/pihole/pihole.toml ]; then
-	mkdir -p /etc/pihole
+# --- Pi-hole settings ---------------------------------------------------------
+mkdir -p /etc/pihole
+first_install=
+[ -f /etc/pihole/pihole.toml ] || first_install=1
 
+# Needed on OpenWrt, also for settings left by an older install:
+# OpenWrt's sysntpd keeps the clock, FTL's NTP client/server would clash
+ftl_set ntp.ipv4.active false
+ftl_set ntp.ipv6.active false
+ftl_set ntp.sync.active false
+# DHCP clients' names (written by /usr/libexec/pihole/dhcp-hosts) and
+# OpenWrt's static host entries; other custom lines are kept
+lines="$(ftl_get misc.dnsmasq_lines)"
+case "$lines" in
+	*hostsdir=/tmp/hosts*) ;;
+	''|'[]'|'[ ]') ftl_set misc.dnsmasq_lines '["hostsdir=/tmp/hosts"]' ;;
+	*) ftl_set misc.dnsmasq_lines "$(echo "$lines" | sed 's/ *\]$/, "hostsdir=\/tmp\/hosts" ]/')" ;;
+esac
+
+if [ -n "$first_install" ]; then
 	domain="$(uci -q get dhcp.@dnsmasq[0].domain)"
-	domain="${domain:-lan}"
-
-	"$FTL" --config dns.upstreams '["9.9.9.9", "1.1.1.1"]' >/dev/null
-	"$FTL" --config dns.domain.name "$domain" >/dev/null
-	"$FTL" --config dns.domain.local true >/dev/null
-	# DHCP clients' names (written by /usr/libexec/pihole/dhcp-hosts) and
-	# OpenWrt's static host entries
-	"$FTL" --config misc.dnsmasq_lines '["hostsdir=/tmp/hosts"]' >/dev/null
+	ftl_set dns.upstreams '["9.9.9.9", "1.1.1.1"]'
+	ftl_set dns.domain.name "${domain:-lan}"
+	ftl_set dns.domain.local true
 	# pihole.log is in RAM and never rotated here; the dashboard's query log
 	# and statistics come from FTL's database, not from this file
-	"$FTL" --config dns.queryLogging false >/dev/null
-	# OpenWrt's sysntpd keeps the clock; FTL's NTP client/server would
-	# clash with it
-	"$FTL" --config ntp.ipv4.active false >/dev/null
-	"$FTL" --config ntp.ipv6.active false >/dev/null
-	"$FTL" --config ntp.sync.active false >/dev/null
+	ftl_set dns.queryLogging false
 
 	# Default blocklist (~150k domains): gravity imports it on its first run
 	if [ ! -s /etc/pihole/gravity.db ] && [ ! -s /etc/pihole/adlists.list ]; then
@@ -54,8 +75,10 @@ if [ ! -f /etc/pihole/pihole.toml ]; then
 	"$FTL" --config webserver.api.password "$password" >/dev/null
 	echo "Pi-hole dashboard password: $password"
 	echo "  (change it with: pihole setpassword)"
-
-	chown -R pihole:pihole /etc/pihole
+else
+	echo "Existing Pi-hole settings and blocklists in /etc/pihole were kept."
+	echo "  Dashboard password unknown? Set one with: pihole setpassword"
 fi
 
+chown -R pihole:pihole /etc/pihole
 exit 0

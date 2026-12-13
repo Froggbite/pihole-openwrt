@@ -140,8 +140,7 @@ do_install() {
 	step "Done"
 	echo "    Dashboard:  http://$(lan_ip):${port:-8080}/admin/"
 	if [ "$verb" = Install ]; then
-		echo "    Password:   shown above as \"Pi-hole dashboard password\""
-		echo "                (forgot it? run: pihole setpassword)"
+		echo "    Password:   see the message above, or set one: pihole setpassword"
 		echo "    Blocklists download in about a minute: pihole status"
 	fi
 }

@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -114,7 +114,8 @@ grep -q '# pihole-gravity' /etc/crontabs/root ||
 /etc/init.d/dnsmasq restart
 /etc/init.d/pihole restart
 
-echo "Pi-hole dashboard: http://$$(uci -q get network.lan.ipaddr | cut -d/ -f1):$$(uci -q get pihole.main.web_port)/admin/"
+port="$$(uci -q get pihole.main.web_port)"
+echo "Pi-hole dashboard: http://$$(uci -q get network.lan.ipaddr | cut -d/ -f1):$${port:-8080}/admin/"
 exit 0
 endef
 
