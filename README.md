@@ -73,5 +73,5 @@ These packages have not been run on the router yet. Check these first:
 
 1. **The FTL build:** Pi-hole doesn't build for MIPS/musl, so the first CI run may hit compile errors.
 2. **The jail:** if FTL won't start, `logread -e pihole` shows the error. A missing mount is the most likely cause. To rule out the jail, comment out the `procd_add_jail` and `jail_*` lines in `/etc/init.d/pihole`. Running that way is less secure.
-3. **BusyBox tools:** gravity and the `pihole` command were written for GNU tools. `mktemp` is covered by `coreutils-mktemp`. `pihole -t` uses `grep --line-buffered`, which BusyBox lacks.
+3. **BusyBox tools:** gravity and the `pihole` command were written for GNU tools. `mktemp` is covered by `coreutils-mktemp`. `pihole -t` uses `grep --line-buffered`, which BusyBox lacks. `pihole status` gets `ss` from the `ss` package; `tput` is optional.
 4. **Memory:** check `free` after the blocklist download.

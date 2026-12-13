@@ -1,0 +1,14 @@
+diff --git a/advanced/Scripts/COL_TABLE b/advanced/Scripts/COL_TABLE
+index 7d339c0..4ca367f 100644
+--- a/advanced/Scripts/COL_TABLE
++++ b/advanced/Scripts/COL_TABLE
+@@ -3,7 +3,8 @@
+ 
+ # Determine if terminal is capable of showing colors
+ # When COL_TABLE is sourced via gravity invoked by FTL, FORCE_COLOR is set to true
+-if { [ -t 1 ] && [ "$(tput colors)" -ge 8 ]; } || [ "${FORCE_COLOR}" ]; then
++# OpenWrt has no tput: assume a terminal (stdout is a tty) shows colors
++if { [ -t 1 ] && [ "$(tput colors 2>/dev/null || echo 8)" -ge 8 ]; } || [ "${FORCE_COLOR}" ]; then
+   # Bold and underline may not show up on all clients
+   # If something MUST be emphasized, use both
+   COL_BOLD='[1m'
