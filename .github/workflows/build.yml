@@ -22,7 +22,7 @@ jobs:
           - mipsel_24kc-25.12.6
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
       - name: Build with the OpenWrt SDK
         uses: openwrt/gh-action-sdk@main
@@ -42,12 +42,12 @@ jobs:
           find bin/packages -path '*/pihole/*.apk' -exec cp {} dist/ \;
           ls -l dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: pihole-${{ matrix.arch }}
           path: dist/*.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: build-logs-${{ matrix.arch }}
@@ -66,7 +66,7 @@ jobs:
 
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*.apk
 
