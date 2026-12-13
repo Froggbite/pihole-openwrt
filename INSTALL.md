@@ -35,7 +35,7 @@ Blocking starts on its own once the blocklist has downloaded, about a minute aft
 ## Update
 
 ```sh
-apk update && apk upgrade
+apk update && apk upgrade pihole pihole-ftl pihole-web
 ```
 
 Running the installer again does the same. Your settings are kept.

@@ -10,7 +10,7 @@
 #
 # The packages come from a signed apk repository on this project's
 # "packages" branch. The installer adds that repository and its public key,
-# so later updates also work with: apk update && apk upgrade
+# so later updates also work with: apk update && apk upgrade pihole pihole-ftl pihole-web
 
 REPO="${REPO:-Froggbite/pihole-openwrt}"
 RAW="https://raw.githubusercontent.com/$REPO"
@@ -121,7 +121,7 @@ do_install() {
 
 	confirm "$verb Pi-hole now?" || die "Cancelled, nothing was changed."
 
-	step "${verb}ing"
+	case "$verb" in Update) step "Updating" ;; *) step "Installing" ;; esac
 	# -u: also turns installs from downloaded files (v1.0.x) into repository ones
 	apk add -u $PACKAGES || die "apk could not install the packages (see the messages above)."
 
@@ -132,7 +132,8 @@ do_install() {
 		echo "    Password:   see the message above, or set one: pihole setpassword"
 		echo "    Blocklists download in about a minute: pihole status"
 	fi
-	echo "    Updates:    apk update && apk upgrade  (or run this installer again)"
+	echo "    Updates:    apk update && apk upgrade pihole pihole-ftl pihole-web
+                (or run this installer again)"
 }
 
 # --- Uninstall ---------------------------------------------------------------
