@@ -53,6 +53,17 @@ jobs:
           name: build-logs-${{ matrix.arch }}
           path: logs/
 
+      # Annotations are readable without signing in, unlike job logs and
+      # artifacts: publish the end of each failed package log as one.
+      - name: Show failed package logs
+        if: failure()
+        run: |
+          grep -rlE 'Error [0-9]|error:' logs/ 2>/dev/null | head -n 5 | while read -r f; do
+            msg="$(tail -n 60 "$f" | cut -c1-300)"
+            msg="${msg//'%'/'%25'}"; msg="${msg//$'\r'/}"; msg="${msg//$'\n'/'%0A'}"
+            echo "::error title=${f#logs/}::${msg}"
+          done
+
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
