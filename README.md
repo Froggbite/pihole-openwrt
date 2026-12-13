@@ -2,6 +2,10 @@
 
 OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router. They are built for the **Linksys EA6350 v4** (MediaTek MT7621, `mipsel_24kc`) on **OpenWrt 25.12.6**, and should also work on other `mipsel_24kc` routers running 25.12.x that have enough RAM.
 
+[![Latest release](https://img.shields.io/github/v/release/Froggbite/pihole-openwrt)](https://github.com/Froggbite/pihole-openwrt/releases/latest)
+
+**[Download the latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest)**, or install it with one command (see [Install](#install)).
+
 | Package | Version | Contents |
 |---|---|---|
 | `pihole-ftl` | FTL v6.9 | The DNS engine, query database, and web/API server (`/usr/bin/pihole-FTL`) |
