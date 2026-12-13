@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=5
+PKG_RELEASE:=6
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -27,7 +27,8 @@ define Package/pihole
   TITLE:=Pi-hole network-wide ad blocking
   URL:=https://pi-hole.net
   DEPENDS:=+pihole-ftl +pihole-web +bash +curl +ca-bundle +jq \
-	+coreutils-mktemp +procd-ujail +procd-seccomp +ss +https-dns-proxy
+	+coreutils-mktemp +coreutils-stat +procd-ujail +procd-seccomp +ss \
+	+https-dns-proxy
 endef
 
 define Package/pihole/description
@@ -92,6 +93,7 @@ define Package/pihole/install
 	$(INSTALL_DIR) $(1)/etc/init.d $(1)/etc/config $(1)/etc/capabilities \
 		$(1)/etc/uci-defaults $(1)/etc/hotplug.d/dhcp
 	$(INSTALL_BIN) ./files/pihole.init $(1)/etc/init.d/pihole
+	$(INSTALL_BIN) ./files/pihole-failsafe.init $(1)/etc/init.d/pihole-failsafe
 	$(INSTALL_CONF) ./files/pihole.config $(1)/etc/config/pihole
 	$(INSTALL_DATA) ./files/pihole-ftl.json $(1)/etc/capabilities/pihole-ftl.json
 	$(INSTALL_BIN) ./files/pihole.defaults $(1)/etc/uci-defaults/90-pihole
@@ -114,10 +116,11 @@ touch /etc/crontabs/root
 grep -q '# pihole-gravity' /etc/crontabs/root ||
 	echo '59 1 * * 0 /usr/bin/pihole updateGravity >/var/log/pihole/pihole_updateGravity.log 2>&1 # pihole-gravity' \
 		>> /etc/crontabs/root
-# DNS failsafe check, every minute
-grep -q '# pihole-failsafe' /etc/crontabs/root ||
-	echo '* * * * * /usr/libexec/pihole/dns-failsafe # pihole-failsafe' \
-		>> /etc/crontabs/root
+# The DNS failsafe ran from cron before 6.6-r6; it is a service now
+# (/etc/init.d/pihole-failsafe), because cron logs every run
+sed -i '/# pihole-failsafe$$/d' /etc/crontabs/root
+/etc/init.d/pihole-failsafe enable
+/etc/init.d/pihole-failsafe restart
 # Daily check for a newer package release (shown in the dashboard)
 grep -q '# pihole-updatecheck' /etc/crontabs/root ||
 	echo '37 4 * * * /opt/pihole/updatecheck.sh >/dev/null 2>&1 # pihole-updatecheck' \
@@ -148,6 +151,8 @@ define Package/pihole/prerm
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 
+/etc/init.d/pihole-failsafe stop
+/etc/init.d/pihole-failsafe disable
 /etc/init.d/pihole stop
 /etc/init.d/pihole disable
 

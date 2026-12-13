@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# Pi-hole DNS failsafe: runs /usr/libexec/pihole/dns-failsafe every minute.
+# A service of its own (not part of /etc/init.d/pihole), so it keeps
+# working when Pi-hole is stopped, and not a cron job, because cron logs
+# every run.
+# SPDX-License-Identifier: EUPL-1.2
+
+START=99
+USE_PROCD=1
+
+start_service() {
+	procd_open_instance
+	procd_set_param command /bin/sh -c \
+		'while :; do sleep 60; /usr/libexec/pihole/dns-failsafe; done'
+	procd_set_param respawn
+	procd_close_instance
+}

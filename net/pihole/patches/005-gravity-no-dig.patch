@@ -1,0 +1,14 @@
+diff --git a/gravity.sh b/gravity.sh
+--- a/gravity.sh
++++ b/gravity.sh
+@@ -685,8 +685,8 @@
+   echo -ne "  ${INFO} ${str} Pending..."
+   blocked=false
+   # Check if this domain is blocked by Pi-hole but only if the domain is not a
+-  # local file or empty
+-  if [[ ${url} != "file"* ]] && [[ -n "${domain}" ]]; then
++  # local file or empty, and only where dig exists (OpenWrt has no dig)
++  if [[ ${url} != "file"* ]] && [[ -n "${domain}" ]] && command -v dig &>/dev/null; then
+     case $(getFTLConfigValue dns.blocking.mode) in
+     "IP-NODATA-AAAA" | "IP")
+       # Get IP address of this domain

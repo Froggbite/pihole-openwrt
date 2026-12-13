@@ -107,7 +107,8 @@ start_service() {
 	# FTL itself needs little, but the dashboard can run "pihole -g", so the
 	# shell tools, curl and the Pi-hole scripts are mounted read-only.
 	procd_add_jail pihole-ftl log procfs sysfs
-	jail_ro /bin /sbin /lib /usr/bin /usr/sbin /usr/lib /usr/libexec/pihole
+	# /usr/libexec: OpenWrt's alternatives (mktemp, stat) link there
+	jail_ro /bin /sbin /lib /usr/bin /usr/sbin /usr/lib /usr/libexec
 	jail_ro /usr/share/pihole /usr/share/zoneinfo /opt/pihole /etc/.pihole
 	jail_ro /etc/passwd /etc/group /etc/hosts /etc/TZ /etc/ssl
 	jail_ro /etc/resolv.conf /tmp/resolv.conf /tmp/resolv.conf.d
