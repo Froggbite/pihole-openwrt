@@ -27,7 +27,7 @@ define Package/pihole
   TITLE:=Pi-hole network-wide ad blocking
   URL:=https://pi-hole.net
   DEPENDS:=+pihole-ftl +pihole-web +bash +curl +ca-bundle +jq \
-	+coreutils-mktemp +coreutils-stat +procd-ujail +procd-seccomp +ss \
+	+coreutils-mktemp +coreutils-stat +coreutils-sha1sum +procd-ujail +procd-seccomp +ss \
 	+https-dns-proxy
 endef
 
