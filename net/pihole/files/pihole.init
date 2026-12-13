@@ -109,7 +109,8 @@ start_service() {
 	procd_add_jail pihole-ftl log procfs sysfs
 	# /usr/libexec: OpenWrt's alternatives (mktemp, stat) link there
 	jail_ro /bin /sbin /lib /usr/bin /usr/sbin /usr/lib /usr/libexec
-	jail_ro /usr/share/pihole /usr/share/zoneinfo /opt/pihole /etc/.pihole
+	# FTL starts blocklist updates from the dashboard as /usr/local/bin/pihole
+	jail_ro /usr/local/bin /usr/share/pihole /usr/share/zoneinfo /opt/pihole /etc/.pihole
 	jail_ro /etc/passwd /etc/group /etc/hosts /etc/TZ /etc/ssl
 	jail_ro /etc/resolv.conf /tmp/resolv.conf /tmp/resolv.conf.d
 	jail_ro /tmp/hosts /tmp/dhcp.leases
