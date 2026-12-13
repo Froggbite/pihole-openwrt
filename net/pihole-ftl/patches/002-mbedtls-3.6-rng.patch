@@ -1,0 +1,47 @@
+diff --git a/src/webserver/x509.c b/src/webserver/x509.c
+index 3aa7f02..2c2028c 100644
+--- a/src/webserver/x509.c
++++ b/src/webserver/x509.c
+@@ -25,6 +25,15 @@
+ # error "mbedTLS version 3.5.0 or later is required"
+ #endif
+ 
++// OpenWrt: mbedTLS 3.x still takes an RNG for signing and key parsing (4.x
++// dropped these arguments). PSA provides one; MBEDTLS_PSA_RANDOM_STATE is NULL.
++#if MBEDTLS_VERSION_NUMBER < 0x04000000
++# include <mbedtls/psa_util.h>
++# define FTL_MBEDTLS_RNG , mbedtls_psa_get_random, MBEDTLS_PSA_RANDOM_STATE
++#else
++# define FTL_MBEDTLS_RNG
++#endif
++
+ #define RSA_KEY_SIZE 4096
+ #define EC_KEY_SIZE 384
+ #define BUFFER_SIZE 16000
+@@ -227,7 +236,7 @@ bool generate_certificate(const char* certfile, bool rsa, const char *domain, co
+ 	mbedtls_x509write_crt_set_basic_constraints(&ca_cert, 1, -1);
+ 
+ 	// Export CA in PEM format
+-	if((ret = mbedtls_x509write_crt_pem(&ca_cert, ca_buffer, sizeof(ca_buffer))) != 0)
++	if((ret = mbedtls_x509write_crt_pem(&ca_cert, ca_buffer, sizeof(ca_buffer) FTL_MBEDTLS_RNG)) != 0)
+ 	{
+ 		printf("ERROR: mbedtls_x509write_crt_pem (CA) returned %d\n", ret);
+ 		return false;
+@@ -292,7 +301,7 @@ bool generate_certificate(const char* certfile, bool rsa, const char *domain, co
+ 		printf("mbedtls_x509write_crt_set_subject_alternative_name returned %d\n", ret);
+ 
+ 	// Export certificate in PEM format
+-	if((ret = mbedtls_x509write_crt_pem(&server_cert, cert_buffer, sizeof(cert_buffer))) != 0)
++	if((ret = mbedtls_x509write_crt_pem(&server_cert, cert_buffer, sizeof(cert_buffer) FTL_MBEDTLS_RNG)) != 0)
+ 	{
+ 		printf("ERROR: mbedtls_x509write_crt_pem returned %d\n", ret);
+ 		return false;
+@@ -443,7 +452,7 @@ enum cert_check read_certificate(const char *certfile, const char *domain, const
+ 	mbedtls_pk_context key;
+ 	mbedtls_pk_init(&key);
+ 	bool has_key = true;
+-	int rc = mbedtls_pk_parse_keyfile(&key, certfile, NULL);
++	int rc = mbedtls_pk_parse_keyfile(&key, certfile, NULL FTL_MBEDTLS_RNG);
+ 	if (rc != 0)
+ 	{
+ 		log_info("No key found");

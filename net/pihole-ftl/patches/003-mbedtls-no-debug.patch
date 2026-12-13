@@ -1,0 +1,14 @@
+diff --git a/src/webserver/webserver.c b/src/webserver/webserver.c
+index c1e47e2..18b8bdc 100644
+--- a/src/webserver/webserver.c
++++ b/src/webserver/webserver.c
+@@ -350,7 +350,8 @@ static int log_http_access(const struct mg_connection *conn, const char *message
+ // would add the record hex dumps on top.
+ void set_mbedtls_debug_threshold(const bool enabled)
+ {
+-#ifdef HAVE_MBEDTLS
++// OpenWrt builds libmbedtls without MBEDTLS_DEBUG_C (no debug output at all)
++#if defined(HAVE_MBEDTLS) && defined(MBEDTLS_DEBUG_C)
+ 	mbedtls_debug_set_threshold(enabled ? 3 : 0);
+ #else
+ 	(void)enabled;
