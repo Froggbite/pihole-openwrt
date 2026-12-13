@@ -71,7 +71,8 @@ if [ -n "$first_install" ]; then
 	fi
 
 	# Without a password the dashboard would be open to the whole LAN
-	password="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)"
+	# (tr complains when head closes the pipe; that is expected)
+	password="$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 16)"
 	"$FTL" --config webserver.api.password "$password" >/dev/null
 	echo "Pi-hole dashboard password: $password"
 	echo "  (change it with: pihole setpassword)"

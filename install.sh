@@ -64,9 +64,12 @@ check_system() {
 		ok "${ram_mb} MB RAM"
 	fi
 
+	# A fresh install needs ~15 MB; an update mostly replaces files in place
+	need_mb=15
+	installed && need_mb=5
 	free_mb=$(df -m /overlay 2>/dev/null | awk 'NR == 2 { print $4 }')
-	if [ -n "$free_mb" ] && [ "$free_mb" -lt 15 ]; then
-		die "Only ${free_mb} MB free on flash; about 15 MB is needed."
+	if [ -n "$free_mb" ] && [ "$free_mb" -lt "$need_mb" ]; then
+		die "Only ${free_mb} MB free on flash; about ${need_mb} MB is needed."
 	fi
 	[ -n "$free_mb" ] && ok "${free_mb} MB free on flash"
 }
@@ -156,6 +159,7 @@ do_uninstall() {
 
 	if [ -d /etc/pihole ] && confirm "Also delete Pi-hole's settings and blocklists (/etc/pihole)?"; then
 		rm -rf /etc/pihole /etc/.pihole
+		rm -f /etc/config/pihole /etc/config/pihole.apk-new
 		ok "Settings deleted"
 	else
 		ok "Settings kept in /etc/pihole"
