@@ -93,7 +93,10 @@ download() {
 	step "Downloading packages"
 	for url in $urls; do
 		file="$WORKDIR/${url##*/}"
-		wget -qO "$file" "$url" || die "Download failed: $url"
+		if ! wget -O "$file" "$url" 2>"$WORKDIR/wget.log"; then
+			sed 's/^/    /' "$WORKDIR/wget.log" >&2
+			die "Download failed: $url"
+		fi
 		ok "${url##*/}"
 	done
 }
