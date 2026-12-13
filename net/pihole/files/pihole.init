@@ -1,0 +1,108 @@
+#!/bin/sh /etc/rc.common
+# Pi-hole (pihole-FTL) for OpenWrt
+# SPDX-License-Identifier: EUPL-1.2
+
+# Same slot as dnsmasq, which now only does DHCP
+START=19
+STOP=89
+USE_PROCD=1
+
+PROG=/usr/bin/pihole-FTL
+CAPABILITIES=/etc/capabilities/pihole-ftl.json
+PIDFILE=/run/pihole-FTL.pid
+RAMDIR=/tmp/pihole
+LOGDIR=/var/log/pihole
+
+ftl_get() {
+	"$PROG" --config -q "$1" 2>/dev/null
+}
+
+# Write a setting to /etc/pihole/pihole.toml only when it differs, so a
+# restart does not rewrite the file on flash.
+ftl_set() {
+	[ "$(ftl_get "$1")" = "$2" ] && return 0
+	"$PROG" --config "$1" "$2" >/dev/null 2>&1 ||
+		echo "pihole: could not set $1" >&2
+}
+
+jail_ro() {
+	local p
+	for p in "$@"; do
+		[ -e "$p" ] && procd_add_jail_mount "$p"
+	done
+	return 0
+}
+
+jail_rw() {
+	local p
+	for p in "$@"; do
+		[ -e "$p" ] && procd_add_jail_mount_rw "$p"
+	done
+	return 0
+}
+
+start_service() {
+	local enabled web_port query_db_days
+
+	config_load pihole
+	config_get_bool enabled main enabled 1
+	config_get web_port main web_port 8080
+	config_get query_db_days main query_db_days 1
+	[ "$enabled" = 1 ] || return 0
+
+	# Files FTL owns: config on flash, history, logs and temp files in RAM
+	mkdir -p /etc/pihole "$RAMDIR" "$LOGDIR" /tmp/hosts
+	[ -e /run ] || ln -s /var/run /run
+	[ -f "$PIDFILE" ] || : > "$PIDFILE"
+
+	# Settings this package owns. Pi-hole's other settings are left to the
+	# dashboard and pihole.toml.
+	ftl_set webserver.port "${web_port}o,[::]:${web_port}o"
+	ftl_set webserver.paths.webroot /usr/share/pihole/www
+	ftl_set webserver.paths.webhome /admin/
+	ftl_set files.database "$RAMDIR/pihole-FTL.db"
+	ftl_set files.gravity_tmp "$RAMDIR"
+	ftl_set database.maxDBdays "$query_db_days"
+
+	chown -R pihole:pihole /etc/pihole "$RAMDIR" "$LOGDIR"
+	chown pihole:pihole "$PIDFILE"
+
+	/usr/libexec/pihole/dhcp-hosts rebuild
+	/opt/pihole/updatecheck.sh >/dev/null 2>&1
+
+	procd_open_instance ftl
+	procd_set_param command "$PROG" -f
+	procd_set_param env TMPDIR="$RAMDIR"
+	procd_set_param user pihole
+	procd_set_param group pihole
+	procd_set_param capabilities "$CAPABILITIES"
+	procd_set_param no_new_privs 1
+	procd_set_param respawn
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+
+	# The jail is a private mount namespace (with its own PID namespace).
+	# FTL itself needs little, but the dashboard can run "pihole -g", so the
+	# shell tools, curl and the Pi-hole scripts are mounted read-only.
+	procd_add_jail pihole-ftl log procfs sysfs
+	jail_ro /bin /sbin /lib /usr /opt/pihole /etc/.pihole
+	jail_ro /etc/passwd /etc/group /etc/hosts /etc/TZ /etc/ssl
+	jail_ro /etc/resolv.conf /tmp/resolv.conf /tmp/resolv.conf.d
+	jail_ro /tmp/hosts /tmp/dhcp.leases
+	jail_rw /etc/pihole "$RAMDIR" "$LOGDIR" "$PIDFILE" /dev/shm
+	procd_close_instance
+
+	# First start (or a failed first download): build the blocklist database
+	# once DNS is up.
+	if [ ! -s /etc/pihole/gravity.db ]; then
+		(sleep 20; /usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1) &
+	fi
+}
+
+service_triggers() {
+	procd_add_reload_trigger pihole
+}
+
+reload_service() {
+	restart
+}

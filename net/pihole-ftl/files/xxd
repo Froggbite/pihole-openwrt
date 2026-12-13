@@ -1,0 +1,8 @@
+#!/bin/sh
+# Build-host stand-in for "xxd -r -p" (hex text on stdin -> raw bytes on stdout),
+# the only xxd mode FTL's build uses.
+if [ "$1" != "-r" ] || [ "$2" != "-p" ]; then
+	echo "xxd shim: only 'xxd -r -p' is supported" >&2
+	exit 1
+fi
+exec perl -e 'local $/; my $h = <STDIN>; $h =~ s/\s+//g; binmode STDOUT; print pack("H*", $h);'

@@ -1,0 +1,6 @@
+#!/bin/sh
+# DHCP lease events from OpenWrt's dnsmasq: keep Pi-hole's hostname list current.
+# The environment provides ACTION (add/update/remove), IPADDR and HOSTNAME.
+
+[ -x /usr/libexec/pihole/dhcp-hosts ] || exit 0
+/usr/libexec/pihole/dhcp-hosts "$ACTION" "$IPADDR" "$HOSTNAME"

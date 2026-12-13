@@ -1,0 +1,60 @@
+name: Build packages
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # attach packages to releases on tags
+
+jobs:
+  build:
+    name: Build for ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          # Linksys EA6350 v4 (MediaTek MT7621, ramips/mt7621) on OpenWrt 25.12.6
+          - mipsel_24kc-25.12.6
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build with the OpenWrt SDK
+        uses: openwrt/gh-action-sdk@main
+        env:
+          ARCH: ${{ matrix.arch }}
+          PACKAGES: pihole-ftl pihole-web pihole
+          FEEDNAME: pihole
+          # Patches are exported with git, not quilt; their headers differ
+          NO_REFRESH_CHECK: 1
+          BUILD_LOG: 1
+          V: s
+
+      - name: Collect packages
+        run: |
+          mkdir -p dist
+          # Only this feed's packages; the SDK also leaves built dependencies here
+          find bin/packages -path '*/pihole/*.apk' -exec cp {} dist/ \;
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pihole-${{ matrix.arch }}
+          path: dist/*.apk
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-logs-${{ matrix.arch }}
+          path: logs/
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.apk

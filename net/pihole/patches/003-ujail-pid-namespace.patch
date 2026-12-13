@@ -1,0 +1,25 @@
+diff --git a/advanced/Scripts/utils.sh b/advanced/Scripts/utils.sh
+index 22b5786..cb852b1 100755
+--- a/advanced/Scripts/utils.sh
++++ b/advanced/Scripts/utils.sh
+@@ -103,7 +103,19 @@ getFTLPID() {
+         # The pihole user owns this file, so only accept a plain number naming a running pihole-FTL
+         case "${FTL_PID}" in
+             ''|*[!0-9]*) unset FTL_PID ;;
+-            *) [ "$(cat "/proc/${FTL_PID}/comm" 2>/dev/null)" = "pihole-FTL" ] || unset FTL_PID ;;
++            *)
++                # OpenWrt: procd runs FTL in a ujail with its own PID namespace, so the
++                # file holds the PID as seen inside the jail. Map it to the PID seen here:
++                # a jailed process lists one NSpid per namespace level, innermost last.
++                local p nspid
++                for p in $(pidof pihole-FTL 2>/dev/null); do
++                    nspid="$(awk '/^NSpid:/ { if (NF > 2) print $NF }' "/proc/${p}/status" 2>/dev/null)"
++                    if [ "${nspid}" = "${FTL_PID}" ]; then
++                        FTL_PID="${p}"
++                        break
++                    fi
++                done
++                [ "$(cat "/proc/${FTL_PID}/comm" 2>/dev/null)" = "pihole-FTL" ] || unset FTL_PID ;;
+         esac
+     fi
+ 

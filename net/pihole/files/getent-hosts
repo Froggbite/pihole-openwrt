@@ -1,0 +1,12 @@
+#!/bin/sh
+# Stand-in for "getent hosts NAME", which OpenWrt (musl, no getent) lacks.
+# Prints "ADDRESS NAME" per resolved address; exits 2 when nothing resolves,
+# as getent does. Uses busybox nslookup against the system resolver.
+
+[ -n "$1" ] || { echo "usage: $0 name" >&2; exit 1; }
+
+nslookup "$1" 2>/dev/null | awk -v name="$1" '
+	/^Name:/ { found = 1; next }
+	found && /^Address/ { print $NF " " name; ok = 1 }
+	END { exit ok ? 0 : 2 }
+'

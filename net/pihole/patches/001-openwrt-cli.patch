@@ -1,0 +1,67 @@
+diff --git a/pihole b/pihole
+index a0d0e1e..32964b6 100755
+--- a/pihole
++++ b/pihole
+@@ -11,6 +11,9 @@
+ 
+ PI_HOLE_SCRIPT_DIR="/opt/pihole"
+ 
++# OpenWrt: Pi-hole is installed and updated by the apk package manager
++OPENWRT_PACKAGE=1
++
+ # PI_HOLE_BIN_DIR is not readonly here because in some functions (checkout),
+ # they might get set again when the installer is sourced. This causes an
+ # error due to modifying a readonly variable.
+@@ -98,7 +101,7 @@ networkFlush() {
+ }
+ 
+ updatePiholeFunc() {
+-  if [ -n "${DOCKER_VERSION}" ]; then
++  if [ -n "${DOCKER_VERSION}" ] || [ -n "${OPENWRT_PACKAGE}" ]; then
+     unsupportedFunc
+   else
+     shift
+@@ -108,7 +111,7 @@ updatePiholeFunc() {
+ }
+ 
+ repairPiholeFunc() {
+-  if [ -n "${DOCKER_VERSION}" ]; then
++  if [ -n "${DOCKER_VERSION}" ] || [ -n "${OPENWRT_PACKAGE}" ]; then
+     unsupportedFunc
+   else
+     /etc/.pihole/automated\ install/basic-install.sh --repair
+@@ -133,7 +136,7 @@ chronometerFunc() {
+ 
+ 
+ uninstallFunc() {
+-  if [ -n "${DOCKER_VERSION}" ]; then
++  if [ -n "${DOCKER_VERSION}" ] || [ -n "${OPENWRT_PACKAGE}" ]; then
+     unsupportedFunc
+   else
+     "${PI_HOLE_SCRIPT_DIR}"/uninstall.sh
+@@ -401,7 +404,9 @@ tailFunc() {
+ }
+ 
+ piholeCheckoutFunc() {
+-  if [ -n "${DOCKER_VERSION}" ]; then
++  if [ -n "${OPENWRT_PACKAGE}" ]; then
++    unsupportedFunc
++  elif [ -n "${DOCKER_VERSION}" ]; then
+     echo -e "${CROSS} Function not supported in Docker images"
+     echo "Please build a custom image following the steps at"
+     echo "https://github.com/pi-hole/docker-pi-hole?tab=readme-ov-file#building-the-image-locally"
+@@ -461,7 +466,13 @@ updateCheckFunc() {
+ }
+ 
+ unsupportedFunc(){
+-  echo "Function not supported in Docker images"
++  if [ -n "${OPENWRT_PACKAGE}" ]; then
++    echo "Function not supported on OpenWrt: Pi-hole is managed by the apk package manager."
++    echo "  Update:    apk update && apk upgrade pihole pihole-ftl pihole-web"
++    echo "  Uninstall: apk del pihole pihole-web pihole-ftl"
++  else
++    echo "Function not supported in Docker images"
++  fi
+   exit 0
+ }
+ 

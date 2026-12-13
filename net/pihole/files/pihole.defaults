@@ -1,0 +1,61 @@
+#!/bin/sh
+# One-time setup when the pihole package is installed (or on first boot of an
+# image that contains it). OpenWrt deletes this file after it succeeds.
+
+FTL=/usr/bin/pihole-FTL
+
+# --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole ---------------------
+if [ "$(uci -q get pihole.main.dnsmasq_takeover)" = 1 ] &&
+	[ "$(uci -q get pihole.main.takeover_done)" != 1 ]; then
+	# Remember the old setting so removal can restore it exactly
+	uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
+	uci set dhcp.@dnsmasq[0].port='0'
+	# The router itself keeps resolving via 127.0.0.1, which is now Pi-hole
+	uci set dhcp.@dnsmasq[0].localuse='1'
+	# With its DNS off, dnsmasq stops advertising itself as the DNS server.
+	# 0.0.0.0 means "this router's address on the interface the client is on".
+	uci -q del_list dhcp.lan.dhcp_option='6,0.0.0.0'
+	uci add_list dhcp.lan.dhcp_option='6,0.0.0.0'
+	uci set pihole.main.takeover_done='1'
+	uci commit dhcp
+	uci commit pihole
+fi
+
+# --- Pi-hole defaults, first install only ----------------------------------
+if [ ! -f /etc/pihole/pihole.toml ]; then
+	mkdir -p /etc/pihole
+
+	domain="$(uci -q get dhcp.@dnsmasq[0].domain)"
+	domain="${domain:-lan}"
+
+	"$FTL" --config dns.upstreams '["9.9.9.9", "1.1.1.1"]' >/dev/null
+	"$FTL" --config dns.domain.name "$domain" >/dev/null
+	"$FTL" --config dns.domain.local true >/dev/null
+	# DHCP clients' names (written by /usr/libexec/pihole/dhcp-hosts) and
+	# OpenWrt's static host entries
+	"$FTL" --config misc.dnsmasq_lines '["hostsdir=/tmp/hosts"]' >/dev/null
+	# pihole.log is in RAM and never rotated here; the dashboard's query log
+	# and statistics come from FTL's database, not from this file
+	"$FTL" --config dns.queryLogging false >/dev/null
+	# OpenWrt's sysntpd keeps the clock; FTL's NTP client/server would
+	# clash with it
+	"$FTL" --config ntp.ipv4.active false >/dev/null
+	"$FTL" --config ntp.ipv6.active false >/dev/null
+	"$FTL" --config ntp.sync.active false >/dev/null
+
+	# Default blocklist (~150k domains): gravity imports it on its first run
+	if [ ! -s /etc/pihole/gravity.db ] && [ ! -s /etc/pihole/adlists.list ]; then
+		echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" \
+			> /etc/pihole/adlists.list
+	fi
+
+	# Without a password the dashboard would be open to the whole LAN
+	password="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16)"
+	"$FTL" --config webserver.api.password "$password" >/dev/null
+	echo "Pi-hole dashboard password: $password"
+	echo "  (change it with: pihole setpassword)"
+
+	chown -R pihole:pihole /etc/pihole
+fi
+
+exit 0

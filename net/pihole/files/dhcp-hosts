@@ -1,0 +1,66 @@
+#!/bin/sh
+# Keep Pi-hole aware of the hostnames that OpenWrt's dnsmasq hands out by DHCP.
+#
+# dnsmasq still does DHCP, but no longer DNS, so FTL would not otherwise know
+# that "laptop.lan" is 192.168.1.23. This writes a hosts file into /tmp/hosts,
+# which FTL watches (misc.dnsmasq_lines: hostsdir=/tmp/hosts) and reloads by
+# itself. Everything stays in RAM.
+#
+#   dhcp-hosts rebuild                     regenerate from /tmp/dhcp.leases
+#   dhcp-hosts add|update|remove IP NAME   apply one lease event (hotplug)
+
+HOSTS_FILE=/tmp/hosts/pihole-dhcp
+LEASES=/tmp/dhcp.leases
+
+domain="$(uci -q get dhcp.@dnsmasq[0].domain)"
+domain="${domain:-lan}"
+
+valid_name() {
+	case "$1" in
+		''|'*'|*[!A-Za-z0-9-]*) return 1 ;;
+	esac
+	return 0
+}
+
+entry() {
+	echo "$1 $2 $2.$domain"
+}
+
+rebuild() {
+	local tmp expiry mac ip name rest
+	mkdir -p /tmp/hosts
+	tmp="$HOSTS_FILE.$$"
+	: > "$tmp"
+	if [ -f "$LEASES" ]; then
+		while read -r expiry mac ip name rest; do
+			valid_name "$name" && entry "$ip" "$name" >> "$tmp"
+		done < "$LEASES"
+	fi
+	mv -f "$tmp" "$HOSTS_FILE"
+}
+
+remove_ip() {
+	[ -f "$HOSTS_FILE" ] || return 0
+	awk -v ip="$1" '$1 != ip' "$HOSTS_FILE" > "$HOSTS_FILE.$$"
+	mv -f "$HOSTS_FILE.$$" "$HOSTS_FILE"
+}
+
+case "$1" in
+	rebuild)
+		rebuild
+		;;
+	add|update)
+		[ -n "$2" ] || exit 0
+		mkdir -p /tmp/hosts
+		remove_ip "$2"
+		valid_name "$3" && entry "$2" "$3" >> "$HOSTS_FILE"
+		;;
+	remove)
+		[ -n "$2" ] && remove_ip "$2"
+		;;
+	*)
+		echo "usage: $0 rebuild | add|update|remove IP [NAME]" >&2
+		exit 1
+		;;
+esac
+exit 0

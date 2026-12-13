@@ -1,0 +1,44 @@
+diff --git a/advanced/Scripts/piholeLogFlush.sh b/advanced/Scripts/piholeLogFlush.sh
+index 6fb6cae..2b5f133 100755
+--- a/advanced/Scripts/piholeLogFlush.sh
++++ b/advanced/Scripts/piholeLogFlush.sh
+@@ -43,7 +43,7 @@ fi
+ # The log paths come from the pihole-owned config, so never write to them as root
+ as_pihole() {
+     if [[ "${EUID}" -eq 0 ]]; then
+-        setpriv --reuid=pihole --regid=pihole --init-groups -- "$@"
++        /usr/libexec/pihole/as-pihole "$@"
+     else
+         "$@"
+     fi
+diff --git a/gravity.sh b/gravity.sh
+index b17d7c7..3a593b8 100755
+--- a/gravity.sh
++++ b/gravity.sh
+@@ -17,7 +17,7 @@ export LC_ALL=C
+ # Without a terminal on stdin, mv replaces leftover root-owned files instead of prompting
+ if [[ "${EUID}" -eq 0 ]]; then
+   chown pihole:pihole /etc/pihole
+-  exec setpriv --reuid=pihole --regid=pihole --init-groups -- bash "$0" "$@" </dev/null
++  exec /usr/libexec/pihole/as-pihole bash "$0" "$@" </dev/null
+ fi
+ 
+ PI_HOLE_SCRIPT_DIR="/opt/pihole"
+@@ -359,7 +359,7 @@ gravity_CheckDNSResolutionAvailable() {
+   local lookupDomain="raw.githubusercontent.com"
+ 
+   # Determine if $lookupDomain is resolvable
+-  if timeout 4 getent hosts "${lookupDomain}" &>/dev/null; then
++  if timeout 4 /usr/libexec/pihole/getent-hosts "${lookupDomain}" &>/dev/null; then
+     echo -e "${OVER}  ${TICK} DNS resolution is available\\n"
+     return 0
+   else
+@@ -371,7 +371,7 @@ gravity_CheckDNSResolutionAvailable() {
+ 
+  # Default DNS timeout is two seconds, plus 1 second for each dot > 120 seconds
+   for ((i = 0; i < 40; i++)); do
+-      if getent hosts github.com &> /dev/null; then
++      if /usr/libexec/pihole/getent-hosts github.com &> /dev/null; then
+         # If we reach this point, DNS resolution is available
+         echo -e "${OVER}  ${TICK} DNS resolution is available"
+         return 0
