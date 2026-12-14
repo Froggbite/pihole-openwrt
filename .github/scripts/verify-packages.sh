@@ -27,15 +27,16 @@ ok() { echo "ok: $*"; }
 
 # 1. Exactly the expected files: name-VERSION-rRELEASE.apk for each package,
 #    as the Makefiles in this checkout say (catches stale or mixed builds)
+{
 for name in $PACKAGES; do
 	mk="$(grep -l "^PKG_NAME:=$name\$" "$SRC"/net/*/Makefile "$SRC"/luci/*/Makefile 2>/dev/null | head -n 1)"
 	[ -n "$mk" ] || fail "No Makefile for package $name"
 	ver="$(sed -n 's/^PKG_VERSION:=//p' "$mk")"
 	rel="$(sed -n 's/^PKG_RELEASE:=//p' "$mk")"
 	echo "$name-$ver-r$rel.apk"
-done | sort > "$WORK/want"
-echo packages.adb >> "$WORK/want"
-sort -o "$WORK/want" "$WORK/want"
+done
+echo packages.adb
+} | sort > "$WORK/want"
 ls -1 "$DIST" | sort > "$WORK/have"
 if ! cmp -s "$WORK/want" "$WORK/have"; then
 	echo "Expected:"; sed 's/^/  /' "$WORK/want"
