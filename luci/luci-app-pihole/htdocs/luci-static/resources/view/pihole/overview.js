@@ -304,49 +304,116 @@ return view.extend({
 			: E('p', { 'class': 'ph-muted' }, _('Shown while Pi-hole is running.')));
 	},
 
-	// Queries per 10 minutes over the last 24 hours, blocked part in red
+	// Queries per 10 minutes over the last 24 hours, blocked part in red,
+	// with a query scale, hour marks and flags on unusual 10-minute slots
 	renderActivity(history) {
+		const SLOT = 600;
 		const slots = history.filter(h => h && h.timestamp);
 		if (!slots.some(h => h.total > 0))
 			return E('p', { 'class': 'ph-muted' }, _('No queries yet.'));
 
-		const max = Math.max.apply(null, slots.map(h => h.total)) || 1;
-		const w = 4, height = 100, svgNS = 'http://www.w3.org/2000/svg';
+		const n = slots.length, w = 4, height = 100, svgNS = 'http://www.w3.org/2000/svg';
+		const start = h => h.timestamp - (h.timestamp % SLOT);
+		const clock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		const span = h => '%s–%s'.format(clock(start(h)), clock(start(h) + SLOT));
+		const share = h => h.total ? 100 * h.blocked / h.total : 0;
+
+		// A round top for the scale (1, 2 or 5 × 10^k), so grid lines read well
+		const peakTotal = Math.max.apply(null, slots.map(h => h.total));
+		const step = Math.pow(10, Math.floor(Math.log10(Math.max(1, peakTotal))));
+		const top = [ 1, 2, 5, 10 ].map(m => m * step).find(v => v >= peakTotal) || peakTotal;
+
+		// "Usual" = the median slot with traffic; overall blocked share
+		const busy = slots.filter(h => h.total > 0).map(h => h.total).sort((a, b) => a - b);
+		const usual = busy[Math.floor(busy.length / 2)] || 0;
+		const sum = (k) => slots.reduce((t, h) => t + (h[k] || 0), 0);
+		const usualShare = sum('total') ? 100 * sum('blocked') / sum('total') : 0;
+		const flags = [];
+		slots.forEach((h, i) => {
+			const why = [];
+			if (h.total >= 30 && usual && h.total > 3 * usual)
+				why.push(_('%s queries, %s× the usual %s').format(fmtNumber(h.total), (h.total / usual).toFixed(1), fmtNumber(usual)));
+			if (h.blocked >= 10 && share(h) > Math.max(2 * usualShare, usualShare + 25))
+				why.push(_('%s %% blocked, usually %s %%').format(share(h).toFixed(0), usualShare.toFixed(0)));
+			if (why.length)
+				flags.push({ i, h, why, score: Math.max(h.total / (usual || 1) / 3, share(h) / (usualShare || 1) / 2) });
+		});
+
 		const svg = document.createElementNS(svgNS, 'svg');
 		svg.setAttribute('class', 'ph-chart');
-		svg.setAttribute('viewBox', '0 0 %d %d'.format(slots.length * w, height));
+		svg.setAttribute('viewBox', '0 0 %d %d'.format(n * w, height));
 		svg.setAttribute('preserveAspectRatio', 'none');
-		const time = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-		const rect = (x, y, h, color, tip) => {
-			const r = document.createElementNS(svgNS, 'rect');
-			r.setAttribute('x', x); r.setAttribute('y', y);
-			r.setAttribute('width', w - 1); r.setAttribute('height', h);
-			r.setAttribute('fill', color);
-			const t = document.createElementNS(svgNS, 'title');
-			t.textContent = tip;
-			r.appendChild(t);
-			svg.appendChild(r);
+		const add = (tag, attrs, tip) => {
+			const el = document.createElementNS(svgNS, tag);
+			for (const k in attrs) el.setAttribute(k, attrs[k]);
+			if (tip) {
+				const t = document.createElementNS(svgNS, 'title');
+				t.textContent = tip;
+				el.appendChild(t);
+			}
+			svg.appendChild(el);
 		};
-		let peak = slots[0];
+		[ 0, 0.5, 1 ].forEach(f => add('line', {
+			x1: 0, x2: n * w, y1: height * (1 - f), y2: height * (1 - f),
+			stroke: 'currentColor', 'stroke-opacity': f ? 0.15 : 0.4, 'vector-effect': 'non-scaling-stroke'
+		}));
+		const flagged = {};
+		flags.forEach(f => { flagged[f.i] = true; });
 		slots.forEach((h, i) => {
-			if (h.total > peak.total) peak = h;
-			const tip = _('%s: %s queries, %s blocked').format(time(h.timestamp), fmtNumber(h.total), fmtNumber(h.blocked));
-			const hAll = height * h.total / max, hBlocked = height * h.blocked / max;
-			rect(i * w, height - hAll, hAll - hBlocked, '#2e9d4b', tip);
-			rect(i * w, height - hBlocked, hBlocked, '#d0342c', tip);
+			const tip = [
+				span(h),
+				_('%s queries').format(fmtNumber(h.total)),
+				_('%s blocked (%s %%)').format(fmtNumber(h.blocked), share(h).toFixed(0)),
+				_('%s from the router\'s memory').format(fmtNumber(h.cached)),
+				_('%s asked on the internet').format(fmtNumber(h.forwarded))
+			].join('\n');
+			const hAll = height * h.total / top, hBlocked = height * h.blocked / top;
+			// An invisible full-height strip makes even an empty slot easy to point at
+			add('rect', { x: i * w, y: 0, width: w, height: height, fill: 'transparent' }, tip);
+			add('rect', { x: i * w, y: height - hAll, width: w - 1, height: hAll - hBlocked, fill: '#2e9d4b', 'pointer-events': 'none' });
+			add('rect', { x: i * w, y: height - hBlocked, width: w - 1, height: hBlocked, fill: '#d0342c', 'pointer-events': 'none' });
+			if (flagged[i])
+				add('rect', { x: i * w - 1, y: 0, width: w + 1, height: 4, fill: '#d9a000', 'pointer-events': 'none' });
 		});
-		const marks = [ 0, 0.25, 0.5, 0.75, 1 ].map(f => slots[Math.min(slots.length - 1, Math.round(f * (slots.length - 1)))]);
+
+		// Hour marks every 3 hours, placed where those times fall, and "now"
+		const marks = [];
+		slots.forEach((h, i) => {
+			const d = new Date(start(h) * 1000);
+			if (d.getMinutes() == 0 && d.getHours() % 3 == 0 && i < n - 6)
+				marks.push(E('span', { 'style': 'position:absolute; left:%s%%; transform:translateX(-50%%)'.format((100 * i / n).toFixed(2)) },
+					clock(start(h))));
+		});
+		marks.push(E('span', { 'style': 'position:absolute; right:0' }, _('now')));
+
+		const peak = slots.reduce((p, h) => h.total > p.total ? h : p, slots[0]);
+		flags.sort((a, b) => b.score - a.score);
+		const shown = flags.slice(0, 5).sort((a, b) => a.i - b.i);
 
 		return E([], [
 			E('div', { 'class': 'ph-muted' }, [
-				_('Queries per 10 minutes, last 24 hours.'),
+				_('DNS queries per 10 minutes, last 24 hours.'),
 				E('span', { 'class': 'ph-key', 'style': 'background:#2e9d4b' }), _('allowed'),
-				E('span', { 'class': 'ph-key', 'style': 'background:#d0342c' }), _('blocked')
+				E('span', { 'class': 'ph-key', 'style': 'background:#d0342c' }), _('blocked'),
+				E('span', { 'class': 'ph-key', 'style': 'background:#d9a000' }), _('unusual')
 			]),
-			svg,
-			E('div', { 'class': 'ph-axis' }, marks.map(h => E('span', time(h.timestamp)))),
-			E('p', {}, _('Busiest 10 minutes: %s, with %s queries (%s blocked). Point at a bar for its numbers.')
-				.format(time(peak.timestamp), fmtNumber(peak.total), fmtNumber(peak.blocked)))
+			E('div', { 'style': 'display:flex; gap:.4em' }, [
+				E('div', { 'class': 'ph-axis', 'style': 'flex-direction:column; justify-content:space-between; text-align:right; height:11em; min-width:2.5em' }, [
+					E('span', fmtNumber(top)), E('span', fmtNumber(top / 2)), E('span', '0')
+				]),
+				E('div', { 'style': 'flex:1; min-width:0' }, [
+					svg,
+					E('div', { 'class': 'ph-axis', 'style': 'position:relative; height:1.4em' }, marks)
+				])
+			]),
+			E('p', {}, _('Busiest: %s with %s queries (%s %% blocked). Point at a bar for its full breakdown.')
+				.format(span(peak), fmtNumber(peak.total), share(peak).toFixed(0))),
+			flags.length ? E('div', {}, [
+				E('strong', _('Unusual moments')),
+				E('ul', { 'class': 'ph-check' }, shown.map(f => E('li', {}, '%s: %s'.format(span(f.h), f.why.join('; '))))),
+				flags.length > shown.length ? E('p', { 'class': 'ph-muted' }, _('and %d more.').format(flags.length - shown.length)) : '',
+				E('p', { 'class': 'ph-muted' }, _('A burst of queries or of blocked queries usually means one device or app is busy, often updates, streaming or tracking. The Devices tab and the Pi-hole dashboard\'s Query Log show which.'))
+			]) : E('p', { 'class': 'ph-muted' }, _('Nothing unusual in the last 24 hours.'))
 		]);
 	},
 
@@ -409,20 +476,31 @@ return view.extend({
 			note ? E('div', { 'class': 'ph-muted' }, note) : ''
 		]);
 		const encrypted = { '127.0.0.1#5053': 'Quad9', '127.0.0.1#5054': 'Cloudflare' };
+		// Average answer time, rated: under 50 ms fast, up to 150 ms normal, more slow
+		let slow = false;
+		const rating = ms => {
+			if (ms < 50) return E('span', { 'class': 'ph-good' }, _('fast'));
+			if (ms <= 150) return E('span', {}, _('normal'));
+			slow = true;
+			return E('span', { 'class': 'ph-alert' }, _('slow'));
+		};
 		const servers = upstreams.filter(u => u.port > 0).map(u => {
 			const id = '%s#%d'.format(u.ip, u.port);
 			const name = encrypted[id] ? _('%s (encrypted)').format(encrypted[id]) : (u.name || id);
-			const ms = (u.statistics && u.statistics.response) ? (u.statistics.response * 1000).toFixed(0) + ' ms' : '–';
+			const ms = (u.statistics && u.statistics.response) ? u.statistics.response * 1000 : null;
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td left' }, name),
 				E('td', { 'class': 'td right' }, fmtNumber(u.count)),
-				E('td', { 'class': 'td right' }, ms)
+				E('td', { 'class': 'td right' }, ms != null ? [ ms.toFixed(0) + ' ms ', rating(ms) ] : '–')
 			]);
 		});
+		const cacheShare = pct(st.cached);
 
 		return E([], [
 			bar(_('Blocked'), st.blocked, '#d0342c'),
-			bar(_('Answered from the router\'s memory'), st.cached, '#2e7bcf', _('Fast: no internet lookup needed.')),
+			bar(_('Answered from the router\'s memory'), st.cached, '#2e7bcf', cacheShare < 10
+				? _('Low: most lookups go to the internet. Normal right after a restart, or when devices visit many different sites.')
+				: _('Answered instantly, without an internet lookup. Higher is faster.')),
 			bar(_('Asked on the internet'), st.forwarded, '#2e9d4b'),
 			servers.length ? E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
@@ -430,7 +508,10 @@ return view.extend({
 					E('th', { 'class': 'th right' }, _('Queries')),
 					E('th', { 'class': 'th right' }, _('Average answer time'))
 				])
-			].concat(servers)) : ''
+			].concat(servers)) : '',
+			servers.length ? E('p', { 'class': 'ph-muted' }, slow
+				? _('A slow server makes websites start loading late. If it stays slow, check the internet connection, or turn "Encrypt DNS to the internet" off and on again in Settings.')
+				: _('Rated: under 50 ms fast, up to 150 ms normal, more than 150 ms slow.')) : ''
 		]);
 	},
 
