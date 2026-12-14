@@ -1,0 +1,164 @@
+name: Release safeguards test
+
+# Exercises .github/scripts against a real build of main and against copies
+# broken on purpose. Runs on the test branch only, and by hand.
+on:
+  push:
+    branches: [ci-release-reuse]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # download another run's artifact
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  # A finished, signed push build of main (v1.3.0, commit 497faeb)
+  KNOWN_RUN: '49201687039'
+  KNOWN_SHA: 497faeba77b3d5b7f0d59c2c68c1a79b5bd4e742
+  ARTIFACT: pihole-mipsel_24kc-25.12.6
+  PACKAGES: pihole-ftl pihole-web pihole luci-app-pihole
+  PKG_ARCH: mipsel_24kc
+  OPENWRT_REPOS: >-
+    https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/packages/packages.adb
+    https://downloads.openwrt.org/releases/25.12.6/packages/mipsel_24kc/base/packages.adb
+    https://downloads.openwrt.org/releases/25.12.6/packages/mipsel_24kc/packages/packages.adb
+    https://downloads.openwrt.org/releases/25.12.6/packages/mipsel_24kc/luci/packages.adb
+
+jobs:
+  find-main-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run checks on run records
+        run: |
+          s=.github/scripts/find-main-build.sh
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$KNOWN_RUN" > run.json
+          expect() { # expect pass|fail <description> <jq edit>
+            jq "$3" run.json > edited.json
+            if bash $s --check-run "$KNOWN_SHA" < edited.json; then got=pass; else got=fail; fi
+            [ "$got" = "$1" ] && echo "PASS: $2 -> $got" || { echo "::error::FAIL: $2: expected $1, got $got"; exit 1; }
+          }
+          expect pass "the real push build of main"          '.'
+          expect fail "a pull-request run"                     '.event = "pull_request"'
+          expect fail "a run from a fork's branch called main" '.head_repository.full_name = "someone/pihole-openwrt"'
+          expect fail "a run of another branch"                '.head_branch = "feature"'
+          expect fail "a run of another commit"                '.head_sha = "0000000000000000000000000000000000000000"'
+          expect fail "a run of another workflow"              '.path = ".github/workflows/other.yml"'
+          expect fail "a workflow_dispatch run"                '.event = "workflow_dispatch"'
+
+      - name: Find and download the known build
+        run: |
+          out="$(bash .github/scripts/find-main-build.sh "$KNOWN_SHA" "$ARTIFACT" dist)"
+          echo "$out"
+          grep -qx "run=$KNOWN_RUN" <<<"$out" || { echo "::error::FAIL: expected run=$KNOWN_RUN"; exit 1; }
+          ls -l dist
+          [ -f dist/packages.adb ] || { echo "::error::FAIL: no packages.adb downloaded"; exit 1; }
+          echo "PASS: found and downloaded run $KNOWN_RUN"
+
+      - name: A commit without a build of main falls back
+        run: |
+          if bash .github/scripts/find-main-build.sh 1111111111111111111111111111111111111111 "$ARTIFACT" none; then
+            echo "::error::FAIL: a commit without a build was accepted"; exit 1
+          fi
+          [ ! -e none ] || { echo "::error::FAIL: something was downloaded"; exit 1; }
+          echo "PASS: no build -> fall back to building"
+
+      - name: The head of this test branch has no build of main
+        run: |
+          if bash .github/scripts/find-main-build.sh "$GITHUB_SHA" "$ARTIFACT" none2; then
+            echo "::error::FAIL: a branch commit was accepted"; exit 1
+          fi
+          echo "PASS: branch commit -> fall back to building"
+
+  release-guards:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Tag format, on main, and latest
+        run: |
+          git fetch -q --tags origin main packages
+          git config user.name test; git config user.email test@example.invalid
+          s=.github/scripts/release-guards.sh
+          expect() { # expect <pass|fail> <latest or -> <description> <tag>
+            if out="$(bash $s "$4" 2>&1)"; then got=pass; else got=fail; fi
+            echo "$out" | sed 's/^/    /'
+            [ "$got" = "$1" ] || { echo "::error::FAIL: $3: expected $1, got $got"; exit 1; }
+            if [ "$2" != - ]; then grep -qx "latest=$2" <<<"$out" || { echo "::error::FAIL: $3: expected latest=$2"; exit 1; }; fi
+            echo "PASS: $3"
+          }
+          expect pass true  "newest release tag is latest"       v1.3.0
+          expect pass false "re-running an older tag"            v1.2.2
+          expect fail -     "tag without patch number"           v1.3
+          expect fail -     "tag without v"                      1.3.0
+          expect fail -     "tag with a suffix"                  v1.3.0-test
+          expect fail -     "tag that does not exist"            v8.8.8
+          git tag v9.9.8 "$(git rev-parse origin/packages)"
+          expect fail -     "tag on a commit that is not on main" v9.9.8
+          git tag v9.9.9 origin/main
+          expect pass true  "new highest tag on main"            v9.9.9
+          expect pass false "v1.3.0 once a higher tag exists"    v1.3.0
+
+  verify-packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.KNOWN_SHA }} # the Makefiles that built the known run
+          path: src
+      - uses: actions/checkout@v7
+        with:
+          path: test # this branch's scripts
+      - name: Download the known build
+        run: gh run download "$KNOWN_RUN" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D good
+
+      - name: What apk sees in the index
+        run: |
+          docker run --rm -v "$PWD/good:/dist:ro" --entrypoint /bin/sh openwrt/rootfs:x86_64-25.12.6 -c \
+            'apk --version; apk adbdump /dist/packages.adb | head -n 60'
+
+      - name: Good and broken package folders
+        run: |
+          verify() { # verify <dist> <src> <signed> [repos]
+            docker run --rm -e PACKAGES -v "$PWD/$1:/dist:ro" -v "$PWD/$2:/src:ro" \
+              -v "$PWD/test/.github/scripts:/scripts:ro" --entrypoint /bin/sh \
+              openwrt/rootfs:x86_64-25.12.6 /scripts/verify-packages.sh /dist /src "$PKG_ARCH" "$3" "${4:-}"
+          }
+          expect() { # expect <pass|fail> <description> <dist> <src> <signed> [repos]
+            echo "::group::$2"
+            if verify "$3" "$4" "$5" "${6:-}"; then got=pass; else got=fail; fi
+            echo "::endgroup::"
+            [ "$got" = "$1" ] && echo "PASS: $2 -> $got" || { echo "::error::FAIL: $2: expected $1, got $got"; exit 1; }
+          }
+          fresh() { rm -rf "$1"; cp -r good "$1"; }
+
+          expect pass "the real build, with OpenWrt's repositories" good src 1 "$OPENWRT_REPOS"
+          expect pass "the real build, files and signature only"    good src 1
+
+          fresh corrupt-index
+          printf 'X' | dd of=corrupt-index/packages.adb bs=1 seek=200 conv=notrunc status=none
+          expect fail "a damaged index" corrupt-index src 1
+
+          fresh tampered
+          f="$(ls tampered/pihole-[0-9]*.apk)"
+          printf 'X' | dd of="$f" bs=1 seek=$(( $(stat -c %s "$f") / 2 )) conv=notrunc status=none
+          expect fail "a changed package file" tampered src 1
+
+          fresh missing; rm missing/pihole-web-*.apk
+          expect fail "a missing package" missing src 1
+
+          fresh extra; cp good/pihole-[0-9]*.apk extra/pihole-0.1-r1.apk
+          expect fail "an extra package file" extra src 1
+
+          rm -rf otherkey; cp -r src otherkey
+          openssl ecparam -name prime256v1 -genkey -noout -out other.pem
+          openssl ec -in other.pem -pubout -out otherkey/keys/pihole-openwrt.pem 2>/dev/null
+          expect fail "an index signed with another key" good otherkey 1
+
+          rm -rf newer; cp -r src newer
+          sed -i 's/^PKG_RELEASE:=.*/PKG_RELEASE:=99/' newer/net/pihole/Makefile
+          expect fail "packages older than the Makefiles (stale build)" good newer 1
+
+          PACKAGES="$PACKAGES pihole-usb" expect fail "a package with no Makefile" good src 1
