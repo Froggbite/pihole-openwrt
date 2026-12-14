@@ -79,7 +79,14 @@ jnum() {
 	esac
 }
 
-# Percent-encodes every byte, for an item in a URL path (a blocklist URL)
+# Percent-encodes an item for a URL path (a MAC, ":ifname" or a blocklist URL).
+# Plain sed, because OpenWrt's BusyBox has no od or hexdump. Covers every
+# character the groups tool accepts; letters, digits and . _ ~ - stay as they are.
 urlenc() {
-	printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
+	printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/!/%21/g' \
+		-e 's/"/%22/g' -e 's/#/%23/g' -e 's/\$/%24/g' -e 's/&/%26/g' \
+		-e "s/'/%27/g" -e 's/(/%28/g' -e 's/)/%29/g' -e 's/\*/%2A/g' \
+		-e 's/+/%2B/g' -e 's/,/%2C/g' -e 's|/|%2F|g' -e 's/:/%3A/g' \
+		-e 's/;/%3B/g' -e 's/=/%3D/g' -e 's/?/%3F/g' -e 's/@/%40/g' \
+		-e 's/\[/%5B/g' -e 's/\]/%5D/g'
 }
