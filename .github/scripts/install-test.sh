@@ -18,14 +18,18 @@ SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 REPO="${GITHUB_REPOSITORY:-Froggbite/pihole-openwrt}"
 NAME="pihole-install-test-$$"
 
-cleanup() { docker rm -f "$NAME" >/dev/null 2>&1; }
+cleanup() { docker rm -f "$NAME" >/dev/null 2>&1; docker network rm "$NAME" >/dev/null 2>&1; }
 trap cleanup EXIT
 ox() { docker exec "$NAME" "$@"; }
 
-# netifd must leave eth0 (Docker's network, the way to the internet) alone:
-# the LAN is an empty bridge with the usual address, and there is no WAN
+# A Docker network of its own with fixed addresses, so OpenWrt's WAN can be
+# set up statically the way a router's would (netifd owns eth0, fw4 treats
+# it as the wan zone, dnsmasq gets upstream servers). The LAN is an empty
+# bridge with the usual address.
+SUBNET=172.31.213
+NETNAME="$NAME"
 NET="$(mktemp)"
-cat > "$NET" <<'EOF'
+cat > "$NET" <<EON
 config interface 'loopback'
 	option device 'lo'
 	option proto 'static'
@@ -42,9 +46,20 @@ config interface 'lan'
 	option proto 'static'
 	option ipaddr '192.168.1.1'
 	option netmask '255.255.255.0'
-EOF
 
+config interface 'wan'
+	option device 'eth0'
+	option proto 'static'
+	option ipaddr '$SUBNET.2'
+	option netmask '255.255.255.0'
+	option gateway '$SUBNET.1'
+	list dns '9.9.9.9'
+	list dns '1.1.1.1'
+EON
+
+docker network create --subnet "$SUBNET.0/24" --gateway "$SUBNET.1" "$NETNAME" >/dev/null || exit 1
 docker create --name "$NAME" --privileged --tmpfs /tmp:exec,mode=1777 \
+	--network "$NETNAME" --ip "$SUBNET.2" \
 	-v "$SRC:/src:ro" "$IMAGE" /sbin/init >/dev/null || exit 1
 docker cp "$NET" "$NAME:/etc/config/network"
 docker cp "$DIST" "$NAME:/repo"
@@ -61,6 +76,25 @@ if ! ox ubus call system board >/dev/null 2>&1; then
 	exit 1
 fi
 ox sh -c '. /etc/openwrt_release; echo "Booted: $DISTRIB_DESCRIPTION ($(cat /etc/apk/arch))"'
+
+# The installer needs the internet (OpenWrt's packages, blocklists): wait
+# for it, and stop with the network state if it never comes, rather than
+# reporting every later check as failed
+online=0
+for _ in $(seq 30); do
+	ox wget -q -T 5 -O /dev/null https://downloads.openwrt.org/ 2>/dev/null && { online=1; break; }
+	sleep 2
+done
+if [ $online -ne 1 ]; then
+	echo "::error::The OpenWrt container cannot reach the internet"
+	echo "--- addresses"; ox ip addr
+	echo "--- routes"; ox ip route
+	echo "--- DNS"; ox cat /tmp/resolv.conf.d/resolv.conf.auto
+	echo "--- fetch"; ox wget -T 5 -O /dev/null https://downloads.openwrt.org/
+	echo "--- logread"; ox logread | tail -n 40
+	exit 1
+fi
+echo "Online: downloads.openwrt.org reachable"
 
 previous=0
 if curl -fsI "https://raw.githubusercontent.com/$REPO/packages/x86_64/packages.adb" >/dev/null; then
