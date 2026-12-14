@@ -3,7 +3,7 @@
 		"description": "Grant access to Pi-hole status, controls and settings",
 		"read": {
 			"ubus": {
-				"luci.pihole": [ "status", "top" ]
+				"luci.pihole": [ "status", "insights", "check" ]
 			},
 			"uci": [ "pihole" ]
 		},

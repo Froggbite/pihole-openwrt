@@ -16,6 +16,8 @@ GRAVITY_LOG=/var/log/pihole/pihole_updateGravity.log
 GRAVITY_PID=/tmp/luci-pihole-gravity.pid
 HTTPS_PORT=8443
 
+NL="
+"
 BODY=/tmp/luci-pihole.$$
 trap 'rm -f "$BODY" "$BODY.log"' EXIT
 
@@ -126,6 +128,8 @@ do_status() {
 		if api GET /stats/summary; then
 			json_add_int queries "$(jnum '@.queries.total')"
 			json_add_int blocked "$(jnum '@.queries.blocked')"
+			json_add_int cached "$(jnum '@.queries.cached')"
+			json_add_int forwarded "$(jnum '@.queries.forwarded')"
 			json_add_string percent_blocked "$(jget '@.queries.percent_blocked')"
 			json_add_int domains "$(jnum '@.gravity.domains_being_blocked')"
 		fi
@@ -165,15 +169,100 @@ do_status() {
 	json_dump
 }
 
-do_top() {
-	local domains='[]' clients='[]'
+# Today's details for the Overview page: activity per 10 minutes, recently
+# blocked domains, devices (all queries and blocked ones), upstream servers.
+# Each part is a JSON value straight from Pi-hole's API, [] when missing.
+do_insights() {
+	local history='[]' recent='[]' clients='[]' clients_blocked='[]' upstreams='[]'
 	if ftl_running; then
-		api GET '/stats/top_domains?blocked=true&count=10' &&
-			domains="$(jget '@.domains')"
-		api GET '/stats/top_clients?count=10' &&
-			clients="$(jget '@.clients')"
+		api GET /history && history="$(jget '@.history')"
+		api GET '/stats/recent_blocked?count=10' && recent="$(jget '@.blocked')"
+		api GET '/stats/top_clients?count=50' && clients="$(jget '@.clients')"
+		api GET '/stats/top_clients?blocked=true&count=50' && clients_blocked="$(jget '@.clients')"
+		api GET /stats/upstreams && upstreams="$(jget '@.upstreams')"
 	fi
-	printf '{"domains":%s,"clients":%s}\n' "${domains:-[]}" "${clients:-[]}"
+	printf '{"history":%s,"recent":%s,"clients":%s,"clients_blocked":%s,"upstreams":%s}\n' \
+		"${history:-[]}" "${recent:-[]}" "${clients:-[]}" "${clients_blocked:-[]}" "${upstreams:-[]}"
+}
+
+# An exact host name: letters, digits, - and _, dot-separated labels, one line
+valid_domain() {
+	case "$1" in
+		*"$NL"*|'') return 1 ;;
+	esac
+	[ ${#1} -le 253 ] && printf '%s\n' "$1" |
+		grep -qE '^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$'
+}
+
+# Does the name exist on the internet? Asks Pi-hole's first upstream server
+# directly (Pi-hole itself would hide a blocked name). Prints one of
+# exists / missing / unknown, then any addresses found, one per line.
+lookup() {
+	local up host port out
+	up="127.0.0.1#5053"
+	api GET /config/dns/upstreams && up="$(jget '@.config.dns.upstreams[0]')"
+	[ -n "$up" ] || up=9.9.9.9
+	host="${up%#*}"; port=53
+	[ "$host" != "$up" ] && port="${up##*#}"
+	case "$port" in ''|*[!0-9]*) port=53 ;; esac
+	out="$(nslookup -port="$port" -timeout=2 -retry=1 "$1" "$host" 2>&1)"
+	if echo "$out" | grep -q NXDOMAIN; then
+		echo missing
+	elif echo "$out" | grep -qiE '^Name:|canonical name|No answer'; then
+		echo exists
+		echo "$out" | awk '/^Name:/ { n = 1 } n && /^Address/ { print $NF }' | head -n 4
+	else
+		echo unknown
+	fi
+}
+
+# Before allowing or blocking: does the domain exist, and which of Pi-hole's
+# lists hold it today (allowlist/blocklist entries and blocklists)
+do_check() {
+	local input domain v first=1
+	read -r input
+	domain="$(jsonfilter -s "$input" -e '@.domain' 2>/dev/null | tr 'A-Z' 'a-z')"
+	json_init
+	if ! valid_domain "$domain"; then
+		json_add_boolean ok 0; json_add_string error "Not a valid domain name"; json_dump; return
+	fi
+	if ! ftl_running; then
+		json_add_boolean ok 0; json_add_string error "Pi-hole is not running"; json_dump; return
+	fi
+	json_add_boolean ok 1
+	json_add_string domain "$domain"
+
+	lookup "$domain" > "$BODY.log"
+	json_add_array addresses
+	while IFS= read -r v; do
+		if [ "$first" = 1 ]; then first=0; continue; fi
+		json_add_string "" "$v"
+	done < "$BODY.log"
+	json_close_array
+	json_add_string exists "$(head -n 1 "$BODY.log")"
+
+	# Entries on your own lists, and blocklists that hold the domain
+	json_add_array lists
+	if api GET "/search/$domain?partial=false&N=20"; then
+		jget '@.search.domains[*]' > "$BODY.log"
+		while IFS= read -r v; do
+			json_add_object ""
+			json_add_string type "$(jsonfilter -s "$v" -e '@.type' 2>/dev/null)"
+			json_add_string kind "$(jsonfilter -s "$v" -e '@.kind' 2>/dev/null)"
+			json_add_string domain "$(jsonfilter -s "$v" -e '@.domain' 2>/dev/null)"
+			json_close_object
+		done < "$BODY.log"
+		jget '@.search.gravity[*]' > "$BODY.log"
+		while IFS= read -r v; do
+			json_add_object ""
+			json_add_string type "$(jsonfilter -s "$v" -e '@.type' 2>/dev/null)"
+			json_add_string kind list
+			json_add_string address "$(jsonfilter -s "$v" -e '@.address' 2>/dev/null)"
+			json_close_object
+		done < "$BODY.log"
+	fi
+	json_close_array
+	json_dump
 }
 
 do_blocking() {
@@ -245,9 +334,7 @@ do_domain() {
 		allow|deny) ;;
 		*) json_add_boolean ok 0; json_add_string error "Unknown list: choose allow or block"; json_dump; return ;;
 	esac
-	# An exact host name: letters, digits, - and _, dot-separated labels
-	if [ ${#domain} -gt 253 ] || ! printf '%s\n' "$domain" |
-		grep -qE '^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$'; then
+	if ! valid_domain "$domain"; then
 		json_add_boolean ok 0; json_add_string error "Not a valid domain name"; json_dump; return
 	fi
 	if ! ftl_running; then
@@ -296,12 +383,13 @@ do_power() {
 
 case "$1" in
 	list)
-		echo '{"status":{},"top":{},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true}}'
+		echo '{"status":{},"insights":{},"check":{"domain":"str"},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true}}'
 		;;
 	call)
 		case "$2" in
 			status) do_status ;;
-			top) do_top ;;
+			insights) do_insights ;;
+			check) do_check ;;
 			blocking) do_blocking ;;
 			restart) do_restart ;;
 			gravity) do_gravity ;;

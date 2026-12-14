@@ -7,11 +7,13 @@
 
 // SPDX-License-Identifier: EUPL-1.2
 // Services → Pi-hole → Overview: what Pi-hole is doing, blocking controls,
-// today's numbers, allowing or blocking a domain, top lists and the service.
+// today's numbers, allowing or blocking a domain (checked first), today's
+// activity, recent blocks, devices and DNS answers, and the service.
 // All data comes from the rpcd backend /usr/libexec/rpcd/luci.pihole.
 
 const callStatus = rpc.declare({ object: 'luci.pihole', method: 'status' });
-const callTop = rpc.declare({ object: 'luci.pihole', method: 'top' });
+const callInsights = rpc.declare({ object: 'luci.pihole', method: 'insights' });
+const callCheck = rpc.declare({ object: 'luci.pihole', method: 'check', params: [ 'domain' ] });
 const callBlocking = rpc.declare({ object: 'luci.pihole', method: 'blocking', params: [ 'enable', 'seconds' ] });
 const callRestart = rpc.declare({ object: 'luci.pihole', method: 'restart' });
 const callGravity = rpc.declare({ object: 'luci.pihole', method: 'gravity' });
@@ -46,6 +48,17 @@ const CSS = `
 .ph-cols > div { flex:1; min-width:280px; }
 .ph-log { max-height:22em; overflow:auto; white-space:pre-wrap; font-size:.85em; }
 .ph-hidden { display:none !important; }
+.ph-tabs { display:flex; flex-wrap:wrap; gap:.3em; margin-bottom:.8em; border-bottom:1px solid rgba(128,128,128,.35); }
+.ph-tab { padding:.4em .9em; cursor:pointer; border:0; background:none; color:inherit; border-bottom:3px solid transparent; }
+.ph-tab.active { border-bottom-color:#2e9d4b; font-weight:bold; }
+.ph-panel { min-height:16em; }
+.ph-chart { width:100%; height:11em; display:block; }
+.ph-axis { display:flex; justify-content:space-between; font-size:.8em; opacity:.7; }
+.ph-key { display:inline-block; width:.8em; height:.8em; border-radius:2px; margin:0 .3em 0 .8em; vertical-align:middle; }
+.ph-bar { height:1.1em; border-radius:3px; background:rgba(128,128,128,.2); overflow:hidden; }
+.ph-bar > div { height:100%; }
+.ph-check li { margin:.3em 0; }
+.ph-good { color:#2e9d4b; } .ph-alert { color:#c47f00; } .ph-stop { color:#d0342c; }
 `;
 
 function fmtNumber(n) {
@@ -115,7 +128,7 @@ return view.extend({
 	load() {
 		return Promise.all([
 			callStatus().catch(() => ({})),
-			callTop().catch(() => ({ domains: [], clients: [] }))
+			callInsights().catch(() => ({}))
 		]);
 	},
 
@@ -255,30 +268,169 @@ return view.extend({
 		]);
 	},
 
-	/* ---- top lists ---- */
+	/* ---- today: four views in the space of one ---- */
 
-	renderTop(top) {
-		const empty = () => E('tr', { 'class': 'tr placeholder' }, E('td', { 'class': 'td' }, E('em', _('No data yet'))));
-		const domains = (top.domains || []).map(d => E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td left', 'style': 'word-break:break-all' }, d.domain),
-			E('td', { 'class': 'td right' }, fmtNumber(d.count)),
-			E('td', { 'class': 'td right', 'width': '1%' },
-				button(_('Allow'), 'cbi-button-neutral', ui.createHandlerFn(this, 'handleAllowTop', d.domain)))
-		]));
-		const clients = (top.clients || []).map(c => E('tr', { 'class': 'tr' }, [
-			E('td', { 'class': 'td left' }, c.name ? [ c.name, ' ', E('span', { 'class': 'ph-muted' }, c.ip) ] : c.ip),
-			E('td', { 'class': 'td right' }, fmtNumber(c.count))
-		]));
+	buildInsights() {
+		const views = [
+			[ 'activity', _('Activity') ],
+			[ 'recent', _('Recently blocked') ],
+			[ 'devices', _('Devices') ],
+			[ 'answers', _('How DNS was answered') ]
+		];
+		this.view = this.view || 'activity';
+		this.tabButtons = {};
+		this.panel = E('div', { 'class': 'ph-panel' });
+		const tabs = E('div', { 'class': 'ph-tabs', 'role': 'tablist' }, views.map(([ id, label ]) => {
+			this.tabButtons[id] = E('button', {
+				'class': 'ph-tab', 'type': 'button', 'role': 'tab',
+				'click': () => { this.view = id; this.renderInsights(); }
+			}, label);
+			return this.tabButtons[id];
+		}));
+		return E('div', { 'class': 'cbi-section' }, [ E('h3', _('Today')), tabs, this.panel ]);
+	},
 
-		return E('div', { 'class': 'ph-cols' }, [
-			E('div', {}, [
-				E('h4', _('Most blocked domains')),
-				E('table', { 'class': 'table' }, domains.length ? domains : [ empty() ])
+	renderInsights() {
+		const ins = this.insights || {};
+		for (const id in this.tabButtons)
+			this.tabButtons[id].classList.toggle('active', id == this.view);
+		const render = {
+			activity: () => this.renderActivity(ins.history || []),
+			recent: () => this.renderRecent(ins.recent || []),
+			devices: () => this.renderDevices(ins.clients || [], ins.clients_blocked || []),
+			answers: () => this.renderAnswers(ins.upstreams || [])
+		}[this.view];
+		dom.content(this.panel, (this.st.enabled && this.st.running) ? render()
+			: E('p', { 'class': 'ph-muted' }, _('Shown while Pi-hole is running.')));
+	},
+
+	// Queries per 10 minutes over the last 24 hours, blocked part in red
+	renderActivity(history) {
+		const slots = history.filter(h => h && h.timestamp);
+		if (!slots.some(h => h.total > 0))
+			return E('p', { 'class': 'ph-muted' }, _('No queries yet.'));
+
+		const max = Math.max.apply(null, slots.map(h => h.total)) || 1;
+		const w = 4, height = 100, svgNS = 'http://www.w3.org/2000/svg';
+		const svg = document.createElementNS(svgNS, 'svg');
+		svg.setAttribute('class', 'ph-chart');
+		svg.setAttribute('viewBox', '0 0 %d %d'.format(slots.length * w, height));
+		svg.setAttribute('preserveAspectRatio', 'none');
+		const time = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		const rect = (x, y, h, color, tip) => {
+			const r = document.createElementNS(svgNS, 'rect');
+			r.setAttribute('x', x); r.setAttribute('y', y);
+			r.setAttribute('width', w - 1); r.setAttribute('height', h);
+			r.setAttribute('fill', color);
+			const t = document.createElementNS(svgNS, 'title');
+			t.textContent = tip;
+			r.appendChild(t);
+			svg.appendChild(r);
+		};
+		let peak = slots[0];
+		slots.forEach((h, i) => {
+			if (h.total > peak.total) peak = h;
+			const tip = _('%s: %s queries, %s blocked').format(time(h.timestamp), fmtNumber(h.total), fmtNumber(h.blocked));
+			const hAll = height * h.total / max, hBlocked = height * h.blocked / max;
+			rect(i * w, height - hAll, hAll - hBlocked, '#2e9d4b', tip);
+			rect(i * w, height - hBlocked, hBlocked, '#d0342c', tip);
+		});
+		const marks = [ 0, 0.25, 0.5, 0.75, 1 ].map(f => slots[Math.min(slots.length - 1, Math.round(f * (slots.length - 1)))]);
+
+		return E([], [
+			E('div', { 'class': 'ph-muted' }, [
+				_('Queries per 10 minutes, last 24 hours.'),
+				E('span', { 'class': 'ph-key', 'style': 'background:#2e9d4b' }), _('allowed'),
+				E('span', { 'class': 'ph-key', 'style': 'background:#d0342c' }), _('blocked')
 			]),
-			E('div', {}, [
-				E('h4', _('Busiest devices')),
-				E('table', { 'class': 'table' }, clients.length ? clients : [ empty() ])
-			])
+			svg,
+			E('div', { 'class': 'ph-axis' }, marks.map(h => E('span', time(h.timestamp)))),
+			E('p', {}, _('Busiest 10 minutes: %s, with %s queries (%s blocked). Point at a bar for its numbers.')
+				.format(time(peak.timestamp), fmtNumber(peak.total), fmtNumber(peak.blocked)))
+		]);
+	},
+
+	// The last domains Pi-hole blocked, newest first
+	renderRecent(recent) {
+		if (!recent.length)
+			return E('p', { 'class': 'ph-muted' }, _('Nothing blocked yet.'));
+		return E([], [
+			E('p', { 'class': 'ph-muted' }, _('If a website or app stopped working, its domain is often here. Allow checks it first.')),
+			E('table', { 'class': 'table' }, recent.map(d => E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left', 'style': 'word-break:break-all' }, d),
+				E('td', { 'class': 'td right', 'width': '1%' },
+					button(_('Allow'), 'cbi-button-neutral', ui.createHandlerFn(this, 'handleDomain', 'allow', d)))
+			])))
+		]);
+	},
+
+	// Every device: all its queries and how many Pi-hole blocked
+	renderDevices(clients, blockedClients) {
+		if (!clients.length)
+			return E('p', { 'class': 'ph-muted' }, _('No devices yet.'));
+		const blocked = {};
+		blockedClients.forEach(c => { blocked[c.ip] = c.count; });
+		const rows = clients.slice(0, 8).map(c => {
+			const b = blocked[c.ip] || 0;
+			const share = c.count ? 100 * b / c.count : 0;
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left' }, c.name ? [ c.name, ' ', E('span', { 'class': 'ph-muted' }, c.ip) ] : c.ip),
+				E('td', { 'class': 'td right' }, fmtNumber(c.count)),
+				E('td', { 'class': 'td right' }, fmtNumber(b)),
+				E('td', { 'class': 'td right' }, share.toFixed(0) + ' %')
+			]);
+		});
+		return E([], [
+			E('table', { 'class': 'table' }, [
+				E('tr', { 'class': 'tr table-titles' }, [
+					E('th', { 'class': 'th' }, _('Device')),
+					E('th', { 'class': 'th right' }, _('Queries')),
+					E('th', { 'class': 'th right' }, _('Blocked')),
+					E('th', { 'class': 'th right' }, _('Share blocked'))
+				])
+			].concat(rows)),
+			E('p', { 'class': 'ph-muted' }, _('A device with a high share blocked (often a smart TV or an app) is sending a lot of ads or tracking.'))
+		]);
+	},
+
+	// Blocked, answered from the router's memory, or asked on the internet;
+	// and how fast the internet servers answer
+	renderAnswers(upstreams) {
+		const st = this.st;
+		const total = st.queries || 0;
+		if (!total)
+			return E('p', { 'class': 'ph-muted' }, _('No queries yet.'));
+		const pct = n => 100 * (n || 0) / total;
+		const bar = (label, n, color, note) => E('div', { 'style': 'margin-bottom:.7em' }, [
+			E('div', { 'class': 'ph-row', 'style': 'justify-content:space-between' }, [
+				E('span', {}, label), E('span', {}, '%s · %s %%'.format(fmtNumber(n || 0), pct(n).toFixed(1)))
+			]),
+			E('div', { 'class': 'ph-bar' }, E('div', { 'style': 'width:%s%%;background:%s'.format(pct(n).toFixed(1), color) })),
+			note ? E('div', { 'class': 'ph-muted' }, note) : ''
+		]);
+		const encrypted = { '127.0.0.1#5053': 'Quad9', '127.0.0.1#5054': 'Cloudflare' };
+		const servers = upstreams.filter(u => u.port > 0).map(u => {
+			const id = '%s#%d'.format(u.ip, u.port);
+			const name = encrypted[id] ? _('%s (encrypted)').format(encrypted[id]) : (u.name || id);
+			const ms = (u.statistics && u.statistics.response) ? (u.statistics.response * 1000).toFixed(0) + ' ms' : '–';
+			return E('tr', { 'class': 'tr' }, [
+				E('td', { 'class': 'td left' }, name),
+				E('td', { 'class': 'td right' }, fmtNumber(u.count)),
+				E('td', { 'class': 'td right' }, ms)
+			]);
+		});
+
+		return E([], [
+			bar(_('Blocked'), st.blocked, '#d0342c'),
+			bar(_('Answered from the router\'s memory'), st.cached, '#2e7bcf', _('Fast: no internet lookup needed.')),
+			bar(_('Asked on the internet'), st.forwarded, '#2e9d4b'),
+			servers.length ? E('table', { 'class': 'table' }, [
+				E('tr', { 'class': 'tr table-titles' }, [
+					E('th', { 'class': 'th' }, _('Internet DNS server')),
+					E('th', { 'class': 'th right' }, _('Queries')),
+					E('th', { 'class': 'th right' }, _('Average answer time'))
+				])
+			].concat(servers)) : ''
 		]);
 	},
 
@@ -322,14 +474,19 @@ return view.extend({
 		show(this.gravityRunning, !!this.st.gravity_running);
 		this.gravityButton.disabled = !!this.st.gravity_running || !this.st.running;
 		this.updateService();
+		// Redraw only what depends on this status, so a chart being read stays put
+		const up = !!(this.st.enabled && this.st.running);
+		if (this.panel && (up != this.lastUp || this.view == 'answers'))
+			this.renderInsights();
+		this.lastUp = up;
 	},
 
 	refreshStatus() {
 		return callStatus().then(st => this.refresh(st)).catch(() => {});
 	},
 
-	refreshTop() {
-		return callTop().then(t => dom.content(this.topNode, this.renderTop(t))).catch(() => {});
+	refreshInsights() {
+		return callInsights().then(ins => { this.insights = ins; this.renderInsights(); }).catch(() => {});
 	},
 
 	/* ---- actions ---- */
@@ -358,31 +515,89 @@ return view.extend({
 		});
 	},
 
-	handleDomain(list) {
-		const domain = cleanDomain(this.domainInput.value);
+	// Allow or block: look the domain up, show what was found, then confirm.
+	// fromList is set when the domain comes from a list on this page.
+	handleDomain(list, fromList) {
+		const domain = cleanDomain(fromList || this.domainInput.value);
 		if (!domain) {
 			notify(_('Enter a domain first, e.g. ads.example.com.'), true);
 			this.domainInput.focus();
 			return Promise.resolve();
 		}
-		this.domainInput.value = domain;
-		return callDomain(domain, list).then(res => {
-			if (result(res, list == 'allow' ? _('%s is allowed').format(domain) : _('%s is blocked').format(domain)))
-				this.domainInput.value = '';
-			return this.refreshTop();
+		if (!fromList)
+			this.domainInput.value = domain;
+
+		return callCheck(domain).then(res => {
+			if (!res || !res.ok)
+				return notify((res && res.error) || _('Could not check %s').format(domain), true);
+			const plan = this.checkAdvice(res, list);
+			const actions = [ button(plan.go ? _('Cancel') : _('Close'), 'cbi-button-neutral', () => ui.hideModal()) ];
+			if (plan.go)
+				actions.push(' ', button(plan.go, list == 'allow' ? 'cbi-button-positive' : 'cbi-button-negative', () => {
+					ui.hideModal();
+					return callDomain(domain, list).then(r => {
+						if (result(r, list == 'allow' ? _('%s is allowed').format(domain) : _('%s is blocked').format(domain)) && !fromList)
+							this.domainInput.value = '';
+						return this.refreshInsights();
+					});
+				}));
+			ui.showModal(list == 'allow' ? _('Allow %s?').format(domain) : _('Block %s?').format(domain), [
+				E('ul', { 'class': 'ph-check' }, plan.facts),
+				E('p', {}, E('strong', plan.advice)),
+				E('div', { 'class': 'right' }, actions)
+			]);
 		});
 	},
 
-	handleAllowTop(domain) {
-		return confirmAction(_('Allow %s?').format(domain),
-			_('Devices on your network can reach %s again. You can undo this in the Pi-hole dashboard (Domains).').format(domain),
-			_('Allow'), 'cbi-button-positive').then(ok => {
-			if (!ok) return;
-			return callDomain(domain, 'allow').then(res => {
-				result(res, _('%s is allowed').format(domain));
-				return this.refreshTop();
-			});
-		});
+	// What the check found, what allowing/blocking would change, and the
+	// confirm button's label (none when the change would do nothing)
+	checkAdvice(res, list) {
+		const entries = res.lists || [];
+		const has = (type, kind) => entries.some(e => e.type == type && (!kind || e.kind == kind));
+		const allowExact = has('allow', 'exact'), allowRegex = has('allow', 'regex');
+		const denyExact = has('deny', 'exact'), denyRegex = has('deny', 'regex');
+		const blocklists = entries.filter(e => e.kind == 'list' && e.type == 'block').map(e => e.address);
+		const allowed = allowExact || allowRegex;	// the allowlist wins over every block
+		const blocked = !allowed && (denyExact || denyRegex || blocklists.length > 0);
+		const li = (cls, text) => E('li', { 'class': cls }, text);
+		const facts = [];
+
+		if (res.exists == 'exists')
+			facts.push(li('ph-good', (res.addresses || []).length
+				? _('Exists on the internet (%s)').format(res.addresses.slice(0, 2).join(', '))
+				: _('Exists on the internet')));
+		else if (res.exists == 'missing')
+			facts.push(li('ph-alert', _('Not found on the internet. Check the spelling: Pi-hole only matches this exact name.')));
+		else
+			facts.push(li('ph-muted', _('Could not check whether it exists (the DNS server did not answer).')));
+
+		if (blocklists.length)
+			facts.push(li('', _('On %d blocklist(s): %s').format(blocklists.length,
+				blocklists.slice(0, 3).join(', ') + (blocklists.length > 3 ? ' …' : ''))));
+		if (denyExact) facts.push(li('', _('On your own blocklist')));
+		if (denyRegex) facts.push(li('', _('Matches one of your block patterns')));
+		if (allowExact) facts.push(li('', _('On your allowlist')));
+		if (allowRegex) facts.push(li('', _('Matches one of your allow patterns')));
+		if (!entries.length) facts.push(li('', _('Not on any list')));
+		facts.push(li(blocked ? 'ph-stop' : 'ph-good', blocked ? _('Pi-hole blocks it today') : _('Pi-hole does not block it today')));
+
+		const anyway = res.exists == 'missing' ? ' ' + _('anyway') : '';
+		if (list == 'allow') {
+			if (allowExact)
+				return { facts, advice: _('It is already allowed. Nothing to do.') };
+			if (blocked)
+				return { facts, go: _('Allow') + anyway, advice: _('Allowing it lets every device on your network reach it again.') };
+			return { facts, go: _('Allow anyway'), advice: allowRegex
+				? _('An allow pattern already lets it through; adding it changes nothing today.')
+				: _('It is not blocked, so allowing it changes nothing today. It only stops blocklists from blocking it later.') };
+		}
+		if (denyExact)
+			return { facts, advice: _('It is already on your blocklist. Nothing to do.') };
+		if (allowed)
+			return { facts, advice: _('Your allowlist always wins, so blocking it would have no effect. Remove it from the allowlist first (Pi-hole dashboard → Domains).') };
+		if (blocked)
+			return { facts, go: _('Block anyway'), advice: _('A blocklist already blocks it. Adding it to your own list keeps it blocked even if that list changes.') };
+		return { facts, go: _('Block') + anyway, advice: _('No device on your network will be able to reach it.') };
 	},
 
 	handleRestart() {
@@ -422,7 +637,7 @@ return view.extend({
 		const log = E('pre', { 'class': 'ph-log' }, _('Starting…'));
 		const state = E('p', { 'class': 'spinning' }, _('Updating the blocklists. This takes a minute or two; it keeps running if you close this.'));
 		let open = true;
-		const close = () => { open = false; ui.hideModal(); this.refreshStatus(); this.refreshTop(); };
+		const close = () => { open = false; ui.hideModal(); this.refreshStatus(); this.refreshInsights(); };
 
 		ui.showModal(_('Updating blocklists'), [
 			state, log,
@@ -450,24 +665,24 @@ return view.extend({
 		window.setTimeout(step, 1000);
 	},
 
-	render([ status, top ]) {
+	render([ status, insights ]) {
 		document.head.appendChild(E('style', {}, CSS));
 
 		this.cardsNode = E('div');
-		this.topNode = E('div', {}, this.renderTop(top));
+		this.insights = insights;
 		const page = E([], [
 			E('h2', _('Pi-hole')),
 			E('div', { 'class': 'cbi-map-descr' }, _('Blocks ads and trackers for every device on your network.')),
 			this.buildBanner(),
 			this.cardsNode,
 			this.buildDomains(),
-			E('div', { 'class': 'cbi-section' }, [ E('h3', _('Today')), this.topNode ]),
+			this.buildInsights(),
 			this.buildService()
 		]);
 		this.refresh(status);
 
 		poll.add(() => this.refreshStatus(), 10);
-		poll.add(() => this.refreshTop(), 60);
+		poll.add(() => this.refreshInsights(), 60);
 		// The pause countdown ticks every second between status updates
 		window.setInterval(() => { if (this.pauseEnds) this.updateBanner(); }, 1000);
 		return page;

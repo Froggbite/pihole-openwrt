@@ -16,7 +16,7 @@ expect() { # name actual wanted
 }
 
 mkdir -p "$FAKE/bin" /etc/pihole /var/log/pihole /etc/config
-: > "$FAKE/auth.log"; : > "$FAKE/argv.log"; : > "$FAKE/blocking.log"; : > "$FAKE/domains.log"
+: > "$FAKE/auth.log"; : > "$FAKE/argv.log"; : > "$FAKE/blocking.log"; : > "$FAKE/domains.log"; : > "$FAKE/nslookup.log"
 rm -f /tmp/luci-pihole.sid "$FAKE/valid_sid" "$FAKE/ftl_down"
 echo 0 > "$FAKE/logins"
 
@@ -55,8 +55,14 @@ case "$method $path" in
 	"GET /stats/summary") reply 200 '{"queries":{"total":1234,"blocked":56,"percent_blocked":4.538},"gravity":{"domains_being_blocked":94351}}' ;;
 	"GET /dns/blocking") reply 200 '{"blocking":"disabled","timer":42.7}' ;;
 	"POST /dns/blocking") echo "$data" >> $FAKE/blocking.log; reply 200 '{"blocking":"disabled","timer":300}' ;;
-	"GET /stats/top_domains?blocked=true&count=10") reply 200 '{"domains":[{"domain":"ads.example","count":9}]}' ;;
-	"GET /stats/top_clients?count=10") reply 200 '{"clients":[{"name":"phone","ip":"192.168.1.5","count":7}]}' ;;
+	"GET /history") reply 200 '{"history":[{"timestamp":1700000000,"total":40,"cached":10,"blocked":5,"forwarded":25}]}' ;;
+	"GET /stats/recent_blocked?count=10") reply 200 '{"blocked":["ads.example","tracker.example"]}' ;;
+	"GET /stats/top_clients?count=50") reply 200 '{"clients":[{"name":"phone","ip":"192.168.1.5","count":7}]}' ;;
+	"GET /stats/top_clients?blocked=true&count=50") reply 200 '{"clients":[{"name":"phone","ip":"192.168.1.5","count":3}]}' ;;
+	"GET /stats/upstreams") reply 200 '{"upstreams":[{"ip":"127.0.0.1","name":"localhost","port":5053,"count":20,"statistics":{"response":0.034,"variance":0.01}}]}' ;;
+	"GET /config/dns/upstreams") reply 200 '{"config":{"dns":{"upstreams":["127.0.0.1#5053","127.0.0.1#5054"]}}}' ;;
+	"GET /search/ads.example?partial=false&N=20") reply 200 '{"search":{"domains":[{"domain":"ads.example","type":"allow","kind":"exact"}],"gravity":[{"domain":"ads.example","type":"block","address":"https://lists.example/hosts"}]}}' ;;
+	"GET /search/"*) reply 200 '{"search":{"domains":[],"gravity":[]}}' ;;
 	"POST /domains/allow/exact"|"POST /domains/deny/exact")
 		echo "$path $data" >> $FAKE/domains.log
 		case "$data" in
@@ -72,6 +78,19 @@ cat > "$FAKE/bin/ubus" <<'EOF'
 #!/bin/sh
 [ -f /tmp/fakeapi/ftl_down ] && { echo '{}'; exit 0; }
 echo '{"pihole":{"instances":{"instance1":{"running":true}}}}'
+EOF
+# --- fake nslookup: answers like BusyBox for a few test names ---------------
+cat > "$FAKE/bin/nslookup" <<'EOF'
+#!/bin/sh
+echo "$*" >> /tmp/fakeapi/nslookup.log
+for a; do case "$a" in -*) ;; *) [ -z "$name" ] && name=$a ;; esac; done
+echo "Server:		127.0.0.1"; echo "Address:	127.0.0.1:5053"; echo
+case "$name" in
+	nx.example) echo "** server can't find nx.example: NXDOMAIN"; exit 1 ;;
+	slow.example) echo ";; connection timed out; no servers could be reached"; exit 1 ;;
+	*) echo "Non-authoritative answer:"; echo "Name:	$name"; echo "Address: 93.184.216.34"
+	   echo; echo "Name:	$name"; echo "Address: 2606:2800:220:1::1" ;;
+esac
 EOF
 chmod +x "$FAKE/bin/"*
 PATH="$FAKE/bin:$PATH"; export PATH
@@ -140,10 +159,41 @@ timer_null "on: timer null"
 echo '{"enable":false,"seconds":"1;reboot"}' | call blocking >/dev/null
 timer_null "bad seconds: no timer"
 
-# --- top lists ---------------------------------------------------------------
-out="$(call top)"
-expect "top: domain"                "$(jf "$out" '@.domains[0].domain')" ads.example
-expect "top: client"                "$(jf "$out" '@.clients[0].name')" phone
+# --- insights for the Today panel ----------------------------------------------
+out="$(call insights)"
+expect "insights: history"          "$(jf "$out" '@.history[0].blocked')" 5
+expect "insights: recent"           "$(jf "$out" '@.recent[1]')" tracker.example
+expect "insights: clients"          "$(jf "$out" '@.clients[0].count')" 7
+expect "insights: clients blocked"  "$(jf "$out" '@.clients_blocked[0].count')" 3
+expect "insights: upstreams"        "$(jf "$out" '@.upstreams[0].port')" 5053
+out="$(call status)"
+expect "status: cached, forwarded"  "$(jf "$out" '@.cached') $(jf "$out" '@.forwarded')" "10 25"
+touch $FAKE/ftl_down
+out="$(call insights)"
+expect "insights: ftl down, empty"  "$(jf "$out" '@.history[0]')$(jf "$out" '@.recent[0]')x" x
+rm -f $FAKE/ftl_down
+
+# --- check a domain before allowing or blocking ----------------------------
+chk() { printf '{"domain":"%s"}\n' "$1" | call check; }
+out="$(chk Ads.Example)"
+expect "check: ok"                  "$(jf "$out" '@.ok')" true
+expect "check: exists"              "$(jf "$out" '@.exists')" exists
+expect "check: addresses"           "$(jf "$out" '@.addresses[0]') $(jf "$out" '@.addresses[1]')" "93.184.216.34 2606:2800:220:1::1"
+expect "check: asked the upstream"  "$(tail -n 1 $FAKE/nslookup.log)" "-port=5053 -timeout=2 -retry=1 ads.example 127.0.0.1"
+expect "check: own allowlist"       "$(jf "$out" '@.lists[0].type')/$(jf "$out" '@.lists[0].kind')" allow/exact
+expect "check: blocklist"           "$(jf "$out" '@.lists[1].kind') $(jf "$out" '@.lists[1].address')" "list https://lists.example/hosts"
+out="$(chk nx.example)"
+expect "check: missing"             "$(jf "$out" '@.exists') $(jf "$out" '@.lists[0].kind')x" "missing x"
+out="$(chk slow.example)"
+expect "check: unknown"             "$(jf "$out" '@.exists')" unknown
+n=$(wc -l < $FAKE/nslookup.log)
+out="$(printf '{"domain":"ok.example\\nevil.example"}\n' | call check)"
+expect "check: two lines refused"   "$(jf "$out" '@.ok')" false
+out="$(chk 'a;reboot')"
+expect "check: invalid refused"     "$(jf "$out" '@.ok')" false
+expect "check: invalid, no lookup"  "$(wc -l < $FAKE/nslookup.log)" "$n"
+out="$(printf '{"domain":"ok.example\\nevil.example","list":"deny"}\n' | call domain)"
+expect "domain: two lines refused"  "$(jf "$out" '@.ok')" false
 
 # --- blocklist update: one at a time, log without colours --------------------
 printf '#!/bin/sh\nprintf "  \\033[32m[i]\\033[0m Pulling lists\\r  [i] Done.\\n"\nsleep 2\n' > /usr/bin/pihole
