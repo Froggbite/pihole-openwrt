@@ -57,8 +57,13 @@ if [ "$SIGNED" = 1 ]; then
 	cp "$SRC/keys/pihole-openwrt.pem" "$ROOT/etc/apk/keys/"
 	out="$(apk_root -X "$DIST/packages.adb" update 2>&1)"; rc=$?
 	echo "$out" | sed 's/^/  apk: /'
-	[ $rc -eq 0 ] || fail "apk rejected the repository index (exit $rc)"
-	echo "$out" | grep -qi "untrusted\|error\|bad signature" && fail "The index signature is not trusted"
+	# apk only warns (and still exits 0) about an untrusted or damaged index,
+	# so require a clean result that lists every package
+	[ $rc -eq 0 ] || fail "The index is not trusted: apk exit $rc"
+	echo "$out" | grep -qi "warning\|untrusted\|error\|invalid" && fail "The index is not trusted: apk warned about it"
+	count=$(echo $PACKAGES | wc -w)
+	echo "$out" | grep -qx "OK: $count distinct packages available" ||
+		fail "The index is not trusted: apk did not list all $count packages"
 	ok "index signature verified with keys/pihole-openwrt.pem"
 
 	mkdir -p "$WORK/fetched"

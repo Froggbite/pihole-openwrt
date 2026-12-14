@@ -166,20 +166,21 @@ jobs:
 
           PACKAGES="$PACKAGES pihole-usb" expect fail "a package with no Makefile" good src 1
 
-      # Every byte of the index must be covered: change one byte at a time
-      # (to a value that surely differs) and the signature check must fail
-      - name: Index signature covers the whole index
+      # apk only warns about a damaged or untrusted index, so this checks
+      # that verify-packages.sh itself rejects it: one byte changed at a time,
+      # spread over the whole index, must fail at the signature step
+      - name: Any changed index byte fails the signature step
         run: |
           size=$(stat -c %s good/packages.adb)
-          bad=0
-          for off in 16 64 100 200 400 800 1200 1600 2000 $((size - 80)) $((size - 8)); do
+          for off in 0 8 16 64 100 200 400 $((size / 2)) $((size - 300)) $((size - 80)) $((size - 1)); do
             rm -rf flip; cp -r good flip
             python3 -c 'import sys; p,o=sys.argv[1],int(sys.argv[2]); b=bytearray(open(p,"rb").read()); b[o]^=0x5a; open(p,"wb").write(b)' flip/packages.adb "$off"
-            out="$(docker run --rm -v "$PWD/flip:/dist:ro" -v "$PWD/src/keys:/k:ro" --entrypoint /bin/sh \
-              openwrt/rootfs:x86_64-25.12.6 -c 'mkdir -p /r/etc/apk/keys && cp /k/*.pem /r/etc/apk/keys/ &&
-                apk --root /r --arch mipsel_24kc --no-cache --repositories-file /dev/null add --initdb >/dev/null 2>&1;
-                apk --root /r --arch mipsel_24kc --no-cache --repositories-file /dev/null -X /dist/packages.adb update 2>&1; echo "rc=$?"')"
-            echo "offset $off of $size: $(echo "$out" | tr '\n' ' ')"
-            echo "$out" | grep -q 'rc=0' && echo "$out" | grep -q 'OK: 4 distinct' && { echo "::warning::byte $off changed, index still accepted"; bad=1; }
+            if out="$(docker run --rm -e PACKAGES -v "$PWD/flip:/dist:ro" -v "$PWD/src:/src:ro" \
+                -v "$PWD/test/.github/scripts:/scripts:ro" --entrypoint /bin/sh \
+                openwrt/rootfs:x86_64-25.12.6 /scripts/verify-packages.sh /dist /src "$PKG_ARCH" 1 2>&1)"; then
+              echo "$out"; echo "::error::FAIL: index byte $off of $size changed, still accepted"; exit 1
+            fi
+            grep -q "The index is not trusted" <<<"$out" ||
+              { echo "$out"; echo "::error::FAIL: byte $off: rejected, but not by the signature step"; exit 1; }
+            echo "PASS: index byte $off of $size changed -> $(grep -o 'The index is not trusted.*' <<<"$out")"
           done
-          [ $bad = 0 ] && echo "PASS: every changed byte was rejected" || echo "NOTE: some changes were accepted (see warnings)"
