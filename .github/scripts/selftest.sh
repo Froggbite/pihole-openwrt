@@ -25,6 +25,11 @@ target ramips/mt7621 mipsel_24kc
 target x86/64 x86_64
 target x86/generic i386_pentium4
 target starfive/generic riscv64_generic
+kmods() { mkdir -p "$W/targets/$1/kmods/6.12.112-1-abc"; echo "{\"version\":2,\"packages\":{\"kmod-fs-ext4\":\"1\"$2}}" > "$W/targets/$1/kmods/6.12.112-1-abc/index.json"; }
+kmods mediatek/filogic ""
+kmods mediatek/mt7622 ',"kmod-usb-storage":"1"'
+kmods ramips/mt7621 ',"kmod-usb-storage":"1"'
+kmods ramips/mt7620 ',"kmod-usb-storage":"1"'
 port=$((20000 + RANDOM % 20000))
 (cd "$W" && exec python3 -m http.server "$port" --bind 127.0.0.1 >/dev/null 2>&1) &
 SERVER=$!
@@ -37,7 +42,9 @@ expect "skipped arch left out" "$(jq -r '.[].pkg_arch' <<<"$out" | sort | tr '\n
 expect "skip reported" "$(cat "$T/err")" "Skipped: riscv64_generic (no FTL build yet (test))"
 expect "mipsel uses the tested target" "$(jq -r '.[] | select(.pkg_arch == "mipsel_24kc") | .target' <<<"$out")" ramips/mt7621
 expect "x86_64 target" "$(jq -r '.[] | select(.pkg_arch == "x86_64") | .target' <<<"$out")" x86/64
-expect "first target by name" "$(jq -r '.[] | select(.pkg_arch == "aarch64_cortex-a53") | .target' <<<"$out")" mediatek/filogic
+expect "first target with USB storage" "$(jq -r '.[] | select(.pkg_arch == "aarch64_cortex-a53") | "\(.target) \(.usb)"' <<<"$out")" "mediatek/mt7622 true"
+expect "no USB storage on the target" "$(jq -r '.[] | select(.pkg_arch == "x86_64") | .usb' <<<"$out")" false
+expect "preferred target keeps USB" "$(jq -r '.[] | select(.pkg_arch == "mipsel_24kc") | .usb' <<<"$out")" true
 expect "SDK name" "$(jq -r '.[] | select(.pkg_arch == "x86_64") | .arch' <<<"$out")" x86_64-25.12.6
 
 : > "$T/skip"

@@ -27,15 +27,32 @@ dirs() { get "$1/" | grep -oE 'href="[A-Za-z0-9_.+-]+/"' | sed 's/^href="//; s/\
 archs="$(dirs "$BASE/packages")" || { echo "Could not list $BASE/packages/" >&2; exit 1; }
 [ -n "$archs" ] || { echo "No architectures under $BASE/packages/" >&2; exit 1; }
 
-# arch -> first target using it (sorted, so the result is stable)
-declare -A target
+# arch -> the targets using it (sorted, so the result is stable)
+declare -A targets
 for t in $(dirs "$BASE/targets" | sort); do
 	for s in $(dirs "$BASE/targets/$t" | sort); do
 		a="$(get "$BASE/targets/$t/$s/packages/index.json" 2>/dev/null | jq -r ".architecture // empty" 2>/dev/null)"
-		[ -n "$a" ] && [ -z "${target[$a]:-}" ] && target[$a]="$t/$s"
+		[ -n "$a" ] && targets[$a]="${targets[$a]:-} $t/$s"
 	done
 done
-for p in $PREFER; do target[${p%%=*}]="${p#*=}"; done
+
+# Whether a target's kernel has USB storage (pihole-usb needs kmod-usb-storage)
+has_usb() {
+	local k
+	k="$(dirs "$BASE/targets/$1/kmods" 2>/dev/null | head -n 1)"
+	[ -n "$k" ] && get "$BASE/targets/$1/kmods/$k/index.json" 2>/dev/null |
+		jq -e '.packages | has("kmod-usb-storage")' >/dev/null 2>&1
+}
+
+# arch -> target: the preferred one, else the first with USB storage, else the first
+declare -A target usb
+for a in "${!targets[@]}"; do
+	for t in ${targets[$a]}; do
+		if has_usb "$t"; then target[$a]="$t"; usb[$a]=true; break; fi
+	done
+	[ -n "${target[$a]:-}" ] || { set -- ${targets[$a]}; target[$a]="$1"; usb[$a]=false; }
+done
+for p in $PREFER; do a="${p%%=*}" t="${p#*=}"; target[$a]="$t"; usb[$a]=$(has_usb "$t" && echo true || echo false); done
 
 skipped() { [ -f "$SKIP_FILE" ] && grep -v '^\s*#' "$SKIP_FILE" | awk -v a="$1" '$1 == a { found = 1 } END { exit !found }'; }
 
@@ -46,7 +63,7 @@ for a in $archs; do
 		continue
 	fi
 	[ -n "${target[$a]:-}" ] || { echo "No target uses $a" >&2; exit 1; }
-	entries="$entries$(jq -cn --arg a "$a" --arg v "$VERSION" --arg t "${target[$a]}" \
-		'{arch: "\($a)-\($v)", pkg_arch: $a, openwrt: $v, target: $t}')"$'\n'
+	entries="$entries$(jq -cn --arg a "$a" --arg v "$VERSION" --arg t "${target[$a]}" --argjson u "${usb[$a]}" \
+		'{arch: "\($a)-\($v)", pkg_arch: $a, openwrt: $v, target: $t, usb: $u}')"$'\n'
 done
 printf '%s' "$entries" | jq -cs .

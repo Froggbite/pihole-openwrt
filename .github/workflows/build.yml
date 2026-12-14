@@ -77,7 +77,8 @@ jobs:
 
     env:
       ARTIFACT: pihole-${{ matrix.arch }}
-      PACKAGES: pihole-ftl pihole-web pihole pihole-usb luci-app-pihole
+      # pihole-usb needs USB storage in the target's kernel (not every family has a target with it)
+      PACKAGES: ${{ matrix.usb && 'pihole-ftl pihole-web pihole pihole-usb luci-app-pihole' || 'pihole-ftl pihole-web pihole luci-app-pihole' }}
       PKG_ARCH: ${{ matrix.pkg_arch }}
       GH_TOKEN: ${{ github.token }}
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -193,6 +194,8 @@ jobs:
   install-test:
     name: Install test (OpenWrt x86_64, booted)
     needs: build
+    # Also when another architecture failed to build: the x86_64 result still counts
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

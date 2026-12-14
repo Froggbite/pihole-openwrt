@@ -136,7 +136,7 @@ Removing the packages gives DNS back to dnsmasq and removes the cron jobs. `/etc
 
 ## CPU families
 
-Packages are built for every package architecture of OpenWrt 25.12 (36 of them, from `aarch64_cortex-a53` to `x86_64`); the installer picks the right one from `/etc/apk/arch`. The list is read from OpenWrt's download server on each build, so new families are added automatically. Families that cannot be built are listed in [.github/arch-skip](.github/arch-skip) with the reason (none at the moment).
+Packages are built for every package architecture of OpenWrt 25.12 (36 of them, from `aarch64_cortex-a53` to `x86_64`); the installer picks the right one from `/etc/apk/arch`. The list is read from OpenWrt's download server on each build, so new families are added automatically. Families that cannot be built are listed in [.github/arch-skip](.github/arch-skip) with the reason (none at the moment). USB storage (`pihole-usb`) is built wherever the family's kernel has USB storage support: all except `arm_cortex-a7_vfpv4` (Microchip SAMA7). The old ARMv5 families (`arm_arm926ej-s`, `arm_xscale`, `armeb_xscale`, `arm_fa526`) need a small FTL patch, because their atomic operations go through the Linux kernel's helper.
 
 Tested on a real router: **`mipsel_24kc`** (Linksys EA6350 v4). Every other family is compiled and its packages are checked in CI, and `x86_64` is also installed and used in the install test, but none has run on real hardware yet. The installer says so on those routers. Please [open an issue](https://github.com/Froggbite/pihole-openwrt/issues) with how it went on yours.
 
