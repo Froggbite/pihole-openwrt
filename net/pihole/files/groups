@@ -326,12 +326,20 @@ cmd_save() {
 		i=$((i + 1))
 	done
 
-	# Replace all group sections at once
+	# Replace all group sections: delete and commit first, then write the new
+	# ones. In one batch, uci keeps the old list entries of a section that is
+	# deleted and created again under the same name. On failure the previous
+	# config is put back.
+	uci export pihole > "$WORK/before" || die "Could not read the settings"
 	for v in $(uci -q show pihole | sed -n 's/^pihole\.\([^.=]*\)=group$/\1/p'); do
 		echo "delete pihole.$v" >> "$WORK/del"
 	done
-	cat "$WORK/del" "$WORK/uci" 2>/dev/null | uci batch >/dev/null || die "Could not save the groups"
-	uci commit pihole
+	if ! { [ ! -s "$WORK/del" ] || { uci batch < "$WORK/del" >/dev/null && uci commit pihole; }; } ||
+	   ! { uci batch < "$WORK/uci" >/dev/null && uci commit pihole; }; then
+		uci revert pihole 2>/dev/null
+		uci import pihole < "$WORK/before"
+		die "Could not save the groups"
+	fi
 	say "Saved $n groups."
 	cmd_apply
 }

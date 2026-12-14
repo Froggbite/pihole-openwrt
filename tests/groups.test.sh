@@ -193,6 +193,9 @@ expect "remove: our lists deleted"      "$(list_groups "$ADULT")$(list_groups ht
 expect "remove: user's list back to Default" "$(list_groups "$SB")" 0
 expect "remove: user's list kept"       "$(grep -c "^$SB|" "$S/lists")" 1
 expect "remove: config sections gone"   "$(uci -q get pihole.work)$(uci -q get pihole.guests)" ""
+expect "remove: old lists gone from config" "$(uci -q get pihole.kids.extra)$(uci -q get pihole.kids.url)" ""
+expect "remove: device kept"            "$(uci -q get pihole.kids.device)" "AA:BB:CC:DD:EE:01"
+[ -z "$(list_groups "$ADULT")" ] || { echo "  -- config:"; uci show pihole | grep kids; echo "  -- lists:"; cat "$S/lists"; }
 
 # A disabled group: its devices go back to normal blocking
 out="$(save '{"groups":[{"id":"kids","name":"Kids","enabled":false,"normal_lists":true,"extra":[],"url":[],"device":["AA:BB:CC:DD:EE:01"],"network":[]}]}')"
