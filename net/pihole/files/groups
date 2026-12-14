@@ -145,6 +145,9 @@ batch_delete() { # path json-array
 
 # --- apply ----------------------------------------------------------------------
 
+# Reads the copy of GET /lists made in apply
+ljget() { jsonfilter -i "$WORK/lists.json" -e "$1" 2>/dev/null; }
+
 cmd_apply() {
 	local n i id enabled name gid client normal comment groups addr type cur
 	local keep del new=0 en want
@@ -210,12 +213,14 @@ cmd_apply() {
 	# 3. Blocklists: each wanted list gets exactly the openwrt groups that
 	#    want it; other groups on lists you added yourself stay as they are
 	api GET /lists || die "could not read the blocklists"
+	# Keep a copy: the PUTs below overwrite $BODY
+	cp "$BODY" "$WORK/lists.json"
 	n="$(jget '@.lists[*].id' | grep -c .)"; i=0
 	: > "$WORK/seen"; del='['
 	while [ $i -lt "$n" ]; do
-		addr="$(jget "@.lists[$i].address")"; type="$(jget "@.lists[$i].type")"
-		comment="$(jget "@.lists[$i].comment")"; en="$(jget "@.lists[$i].enabled")"
-		cur="$(jget "@.lists[$i].groups[*]" | sort -n)"
+		addr="$(ljget "@.lists[$i].address")"; type="$(ljget "@.lists[$i].type")"
+		comment="$(ljget "@.lists[$i].comment")"; en="$(ljget "@.lists[$i].enabled")"
+		cur="$(ljget "@.lists[$i].groups[*]" | sort -n)"
 		i=$((i + 1))
 		[ "$type" = block ] || continue
 		echo "$addr" >> "$WORK/seen"
@@ -326,20 +331,12 @@ cmd_save() {
 		i=$((i + 1))
 	done
 
-	# Replace all group sections: delete and commit first, then write the new
-	# ones. In one batch, uci keeps the old list entries of a section that is
-	# deleted and created again under the same name. On failure the previous
-	# config is put back.
-	uci export pihole > "$WORK/before" || die "Could not read the settings"
+	# Replace all group sections at once
 	for v in $(uci -q show pihole | sed -n 's/^pihole\.\([^.=]*\)=group$/\1/p'); do
 		echo "delete pihole.$v" >> "$WORK/del"
 	done
-	if ! { [ ! -s "$WORK/del" ] || { uci batch < "$WORK/del" >/dev/null && uci commit pihole; }; } ||
-	   ! { uci batch < "$WORK/uci" >/dev/null && uci commit pihole; }; then
-		uci revert pihole 2>/dev/null
-		uci import pihole < "$WORK/before"
-		die "Could not save the groups"
-	fi
+	cat "$WORK/del" "$WORK/uci" 2>/dev/null | uci batch >/dev/null || die "Could not save the groups"
+	uci commit pihole
 	say "Saved $n groups."
 	cmd_apply
 }
