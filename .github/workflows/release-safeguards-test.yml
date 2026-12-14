@@ -19,11 +19,6 @@ env:
   ARTIFACT: pihole-mipsel_24kc-25.12.6
   PACKAGES: pihole-ftl pihole-web pihole luci-app-pihole
   PKG_ARCH: mipsel_24kc
-  OPENWRT_REPOS: >-
-    https://downloads.openwrt.org/releases/25.12.6/targets/ramips/mt7621/packages/packages.adb
-    https://downloads.openwrt.org/releases/25.12.6/packages/mipsel_24kc/base/packages.adb
-    https://downloads.openwrt.org/releases/25.12.6/packages/mipsel_24kc/packages/packages.adb
-    https://downloads.openwrt.org/releases/25.12.6/packages/mipsel_24kc/luci/packages.adb
 
 jobs:
   find-main-build:
@@ -111,6 +106,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: test # this branch's scripts
+      - name: OpenWrt repositories of an EA6350 v4
+        run: |
+          repos="$(bash test/.github/scripts/openwrt-repos.sh 25.12.6 ramips/mt7621 "$PKG_ARCH" | tr "\n" " ")"
+          echo "$repos" | tr " " "\n"
+          echo "OPENWRT_REPOS=$repos" >> "$GITHUB_ENV"
       - name: Download the known build
         run: gh run download "$KNOWN_RUN" -R "$GITHUB_REPOSITORY" -n "$ARTIFACT" -D good
 
@@ -136,6 +136,9 @@ jobs:
 
           expect pass "the real build, with OpenWrt's repositories" good src 1 "$OPENWRT_REPOS"
           expect pass "the real build, files and signature only"    good src 1
+
+          no_kmods="$(tr " " "\n" <<<"$OPENWRT_REPOS" | grep -v /kmods/ | tr "\n" " ")"
+          expect fail "a dependency OpenWrt does not provide (no kernel modules)" good src 1 "$no_kmods"
 
           fresh corrupt-index
           printf 'X' | dd of=corrupt-index/packages.adb bs=1 seek=200 conv=notrunc status=none
