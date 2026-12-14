@@ -1,0 +1,17 @@
+{
+	"luci-app-pihole": {
+		"description": "Grant access to Pi-hole status, controls and settings",
+		"read": {
+			"ubus": {
+				"luci.pihole": [ "status", "top" ]
+			},
+			"uci": [ "pihole" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.pihole": [ "blocking", "restart", "gravity" ]
+			},
+			"uci": [ "pihole" ]
+		}
+	}
+}

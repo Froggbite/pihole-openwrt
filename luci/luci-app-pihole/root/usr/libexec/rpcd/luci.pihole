@@ -1,0 +1,251 @@
+#!/bin/sh
+# rpcd backend for the LuCI Pi-hole page (ubus object "luci.pihole").
+# SPDX-License-Identifier: EUPL-1.2
+#
+# Reads Pi-hole's API on localhost with the CLI password FTL writes to
+# /etc/pihole/cli_pw (renewed on every FTL start). The password and the
+# session id stay in root-only files and are never sent to the browser or
+# put on a command line.
+
+. /usr/share/libubox/jshn.sh
+
+CLI_PW=/etc/pihole/cli_pw
+SID_HDR=/tmp/luci-pihole.sid
+VERSIONS=/etc/pihole/versions
+GRAVITY_LOG=/var/log/pihole/pihole_updateGravity.log
+GRAVITY_PID=/tmp/luci-pihole-gravity.pid
+HTTPS_PORT=8443
+
+BODY=/tmp/luci-pihole.$$
+trap 'rm -f "$BODY" "$BODY.log"' EXIT
+
+opt() {
+	local v
+	v="$(uci -q get "pihole.main.$1")"
+	echo "${v:-$2}"
+}
+
+api_url() { echo "http://127.0.0.1:$(opt web_port 8080)/api$1"; }
+
+# One request; the response body ends up in $BODY, the status in $code
+api_req() {
+	local method="$1" path="$2" data="$3"
+	[ -f "$SID_HDR" ] || (umask 077; : > "$SID_HDR")
+	if [ -n "$data" ]; then
+		code=$(echo "$data" | curl -s -m 3 -o "$BODY" -w '%{http_code}' \
+			-X "$method" -H "@$SID_HDR" -H 'Content-Type: application/json' \
+			--data @- "$(api_url "$path")")
+	else
+		code=$(curl -s -m 3 -o "$BODY" -w '%{http_code}' \
+			-X "$method" -H "@$SID_HDR" "$(api_url "$path")")
+	fi
+}
+
+# Log in with the CLI password and keep the session id for later calls
+login() {
+	local sid
+	[ -r "$CLI_PW" ] || return 1
+	# Built in a subshell, so a reply being assembled with jshn is kept
+	code=$( (json_init; json_add_string password "$(cat "$CLI_PW")"; json_dump) |
+		curl -s -m 3 -o "$BODY" -w '%{http_code}' -X POST \
+		-H 'Content-Type: application/json' --data @- "$(api_url /auth)")
+	sid="$(jsonfilter -i "$BODY" -e '@.session.sid' 2>/dev/null)"
+	(
+		umask 077
+		if [ -n "$sid" ] && [ "$sid" != null ]; then
+			echo "X-FTL-SID: $sid" > "$SID_HDR"
+		else
+			: > "$SID_HDR"	# no password set: no session needed
+		fi
+	)
+	[ "$(jsonfilter -i "$BODY" -e '@.session.valid' 2>/dev/null)" = true ]
+}
+
+# Request with one new login when the cached session has expired
+api() {
+	api_req "$@"
+	if [ "$code" = 401 ]; then
+		login && api_req "$@"
+	fi
+	[ "$code" -ge 200 ] 2>/dev/null && [ "$code" -lt 300 ]
+}
+
+jget() { jsonfilter -i "$BODY" -e "$1" 2>/dev/null; }
+
+# A whole number from the response, 0 if missing
+jnum() {
+	local v
+	v="$(jget "$1")"
+	v="${v%%.*}"
+	case "$v" in
+		''|*[!0-9]*) echo 0 ;;
+		*) echo "$v" ;;
+	esac
+}
+
+version() { sed -n "s/^$1=//p" "$VERSIONS" 2>/dev/null | head -n 1; }
+
+ftl_running() {
+	[ "$(ubus call service list '{"name":"pihole"}' 2>/dev/null |
+		jsonfilter -e '@.pihole.instances.*.running' 2>/dev/null | head -n 1)" = true ]
+}
+
+gravity_running() {
+	local pid
+	pid="$(cat "$GRAVITY_PID" 2>/dev/null)"
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+# The last lines of the blocklist update log, without colours or \r
+gravity_log() {
+	[ -f "$GRAVITY_LOG" ] || return 0
+	tr '\r' '\n' < "$GRAVITY_LOG" | tr -d '\033' |
+		sed 's/\[[0-9;]*m//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tail -n 12
+}
+
+dashboard_url() {
+	local lan
+	lan="$(uci -q get network.lan.ipaddr)"
+	lan="${lan%%/*}"
+	[ -n "$lan" ] || lan=192.168.1.1
+	if [ "$(opt web_https 1)" = 1 ]; then
+		echo "https://$lan:$HTTPS_PORT/admin/"
+	else
+		echo "http://$lan:$(opt web_port 8080)/admin/"
+	fi
+}
+
+do_status() {
+	local mem_total mem_avail v key update=0
+
+	json_init
+	json_add_boolean enabled "$([ "$(opt enabled 1)" = 1 ] && echo 1 || echo 0)"
+	json_add_boolean failsafe_active "$([ "$(opt failsafe_active 0)" = 1 ] && echo 1 || echo 0)"
+	if ftl_running; then
+		json_add_boolean running 1
+		if api GET /stats/summary; then
+			json_add_int queries "$(jnum '@.queries.total')"
+			json_add_int blocked "$(jnum '@.queries.blocked')"
+			json_add_string percent_blocked "$(jget '@.queries.percent_blocked')"
+			json_add_int domains "$(jnum '@.gravity.domains_being_blocked')"
+		fi
+		if api GET /dns/blocking; then
+			json_add_string blocking "$(jget '@.blocking')"
+			v="$(jget '@.timer')"
+			case "$v" in
+				''|null) ;;
+				*) json_add_int timer "${v%%.*}" ;;
+			esac
+		fi
+	else
+		json_add_boolean running 0
+	fi
+
+	mem_total="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+	mem_avail="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
+	json_add_int mem_total_kb "${mem_total:-0}"
+	json_add_int mem_available_kb "${mem_avail:-0}"
+
+	json_add_object versions
+	for key in CORE WEB FTL; do
+		json_add_string "$(echo "$key" | tr 'A-Z' 'a-z')" "$(version "${key}_VERSION")"
+		v="$(version "GITHUB_${key}_VERSION")"
+		[ -n "$v" ] && [ "$v" != "$(version "${key}_VERSION")" ] && update=1
+	done
+	json_close_object
+	json_add_boolean update_available "$update"
+
+	json_add_string dashboard "$(dashboard_url)"
+	json_add_boolean gravity_running "$(gravity_running && echo 1 || echo 0)"
+	json_add_array gravity_log
+	# Read from a file, not a pipe: a pipe would run the loop in a subshell
+	gravity_log > "$BODY.log"
+	while IFS= read -r v; do json_add_string "" "$v"; done < "$BODY.log"
+	json_close_array
+	json_dump
+}
+
+do_top() {
+	local domains='[]' clients='[]'
+	if ftl_running; then
+		api GET '/stats/top_domains?blocked=true&count=10' &&
+			domains="$(jget '@.domains')"
+		api GET '/stats/top_clients?count=10' &&
+			clients="$(jget '@.clients')"
+	fi
+	printf '{"domains":%s,"clients":%s}\n' "${domains:-[]}" "${clients:-[]}"
+}
+
+do_blocking() {
+	local input enable seconds body
+	read -r input
+	enable="$(jsonfilter -s "$input" -e '@.enable' 2>/dev/null)"
+	seconds="$(jsonfilter -s "$input" -e '@.seconds' 2>/dev/null)"
+	case "$seconds" in
+		''|*[!0-9]*) seconds=0 ;;
+	esac
+
+	json_init
+	if [ "$enable" = true ]; then
+		json_add_boolean blocking 1
+	else
+		json_add_boolean blocking 0
+	fi
+	if [ "$seconds" -gt 0 ]; then
+		json_add_int timer "$seconds"
+	else
+		json_add_null timer
+	fi
+	body="$(json_dump)"
+
+	json_init
+	if api POST /dns/blocking "$body"; then
+		json_add_boolean ok 1
+		json_add_string blocking "$(jget '@.blocking')"
+	else
+		json_add_boolean ok 0
+		json_add_string error "Pi-hole did not accept the request (HTTP $code)"
+	fi
+	json_dump
+}
+
+do_restart() {
+	# In the background: a restart can take longer than rpcd waits
+	( sleep 1; /etc/init.d/pihole restart ) </dev/null >/dev/null 2>&1 &
+	json_init
+	json_add_boolean ok 1
+	json_dump
+}
+
+do_gravity() {
+	json_init
+	if gravity_running; then
+		json_add_boolean ok 0
+		json_add_string error "A blocklist update is already running"
+	else
+		mkdir -p "${GRAVITY_LOG%/*}"
+		(
+			/usr/bin/pihole -g > "$GRAVITY_LOG" 2>&1
+			rm -f "$GRAVITY_PID"
+		) </dev/null >/dev/null 2>&1 &
+		echo $! > "$GRAVITY_PID"
+		json_add_boolean ok 1
+	fi
+	json_dump
+}
+
+case "$1" in
+	list)
+		echo '{"status":{},"top":{},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{}}'
+		;;
+	call)
+		case "$2" in
+			status) do_status ;;
+			top) do_top ;;
+			blocking) do_blocking ;;
+			restart) do_restart ;;
+			gravity) do_gravity ;;
+			*) echo '{"error":"unknown method"}' ;;
+		esac
+		;;
+esac

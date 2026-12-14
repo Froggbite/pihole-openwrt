@@ -22,7 +22,7 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 - **Upstream DNS:** Quad9 and Cloudflare over DNS over HTTPS, through `https-dns-proxy` on `127.0.0.1#5053` and `#5054`. DNSSEC is checked. Upstream servers you set in the dashboard (Settings → DNS) are never changed by the package.
 - **All LAN DNS through Pi-hole:** the firewall redirects LAN DNS (port 53) to the router, rejects DNS over TLS (port 853) to the internet, and a blocklist of public DNS-over-HTTPS servers ([HaGeZi](https://github.com/hagezi/dns-blocklists)) makes browsers fall back to the router.
 - **Update notice:** a daily cron job checks this repository for newer Pi-hole versions; the dashboard shows "update available" when there is one.
-- **Updates:** the packages come from a signed apk repository on the `packages` branch (served by raw.githubusercontent.com), so `apk update && apk upgrade pihole pihole-ftl pihole-web` updates Pi-hole. (A bare `apk upgrade` also upgrades all of OpenWrt's packages, which OpenWrt advises against on small routers.) Versions are fixed per release. `pihole -up`, `pihole -r`, `pihole checkout` and `pihole uninstall` print how to use `apk` instead.
+- **Updates:** the packages come from a signed apk repository on the `packages` branch (served by raw.githubusercontent.com), so `apk update && apk upgrade pihole pihole-ftl pihole-web` updates Pi-hole (add `luci-app-pihole` if you use the LuCI page). (A bare `apk upgrade` also upgrades all of OpenWrt's packages, which OpenWrt advises against on small routers.) Versions are fixed per release. `pihole -up`, `pihole -r`, `pihole checkout` and `pihole uninstall` print how to use `apk` instead.
 - **DNS failsafe:** every minute, a small service (`/etc/init.d/pihole-failsafe`) checks that Pi-hole answers DNS. After 3 failed checks, dnsmasq answers DNS again (without blocking) and Pi-hole keeps running on port 5354. After 5 good checks there, DNS goes back to Pi-hole. Each switch is logged: `logread -e pihole-failsafe`.
 - **Firmware upgrades:** a sysupgrade that keeps settings also keeps `/etc/pihole`, the signing key and the repository. On the first boot after it, a hook gives DNS back to dnsmasq and leaves a reinstall reminder at SSH login.
 
@@ -52,11 +52,17 @@ To install by hand instead, add the repository and key yourself (see `add_reposi
 
 ## Configure
 
-`/etc/config/pihole` holds the OpenWrt-side settings; run `/etc/init.d/pihole restart` after changing it:
+### LuCI page
+
+If the router has LuCI, the installer adds `luci-app-pihole`: **Services → Pi-hole** in the router's web interface. It shows whether Pi-hole is running, whether blocking is on, today's queries and blocked queries, the number of blocked domains, free memory and the versions. Its buttons pause blocking (30 s, 5 min, 1 h or until turned on), turn it back on, update the blocklists (showing the log), restart Pi-hole and open the Pi-hole dashboard. It lists today's top blocked domains and busiest clients, and has the settings below in three tabs. The page talks to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.pihole`) that logs in to Pi-hole's API on the router with Pi-hole's own CLI password; that password never reaches the browser.
+
+### Settings
+
+`/etc/config/pihole` holds the OpenWrt-side settings. Save & Apply in LuCI applies them; after editing the file by hand, run `/etc/init.d/pihole restart`:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `enabled` | `1` | Start at boot |
+| `enabled` | `1` | Pi-hole on. Off (`0`): the router's dnsmasq answers DNS, without blocking |
 | `web_port` | `8080` | Dashboard port |
 | `query_db_days` | `1` | Days of query history kept (in RAM) |
 | `dnsmasq_takeover` | `1` | Move DNS from dnsmasq to Pi-hole at install |
@@ -73,18 +79,20 @@ Everything else is set in the dashboard or with `pihole-FTL --config`.
 ## Uninstall
 
 ```sh
-apk del pihole pihole-web pihole-ftl
+apk del luci-app-pihole pihole pihole-web pihole-ftl
 ```
+
+(Leave out `luci-app-pihole` if it isn't installed.)
 
 Removing the packages gives DNS back to dnsmasq and removes the cron jobs. `/etc/pihole` is left in place; delete it yourself if you no longer want it.
 
 ## Tested so far
 
-Confirmed on a Linksys EA6350 v4 with OpenWrt 25.12.6: the build, the jail, the DNS takeover, the dashboard, DHCP hostnames, `pihole status`, the signed repository and the DNS failsafe (fallback and recovery).
+Confirmed on a Linksys EA6350 v4 with OpenWrt 25.12.6: the build, the jail, the DNS takeover, the dashboard, DHCP hostnames, `pihole status`, the signed repository, the DNS failsafe (fallback and recovery), the DNS redirect over IPv4, the encrypted upstream, DNSSEC, the HTTPS dashboard and blocklist updates from the dashboard inside the jail.
 
 Not yet confirmed on hardware:
 
-1. **Security options (v1.2.0):** the DNS redirect (also over IPv6), the encrypted upstream, DNSSEC, the HTTPS dashboard and the tighter jail.
+1. **v1.3.0:** the LuCI page, switching Pi-hole off and on (`enabled`), and the DNS redirect over IPv6.
 2. **Firmware upgrades:** `sysupgrade -l | grep -E 'pihole|apk'` shows what would be kept. A real upgrade has not been tried.
 3. **`pihole -t`:** uses `grep --line-buffered`, which BusyBox lacks.
 4. **`pihole allow`, `deny` and `-q`:** they use the API through `dig`, which OpenWrt does not include. Use the dashboard instead.

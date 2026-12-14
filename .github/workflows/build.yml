@@ -11,8 +11,32 @@ permissions:
   contents: write # attach packages to releases on tags
 
 jobs:
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: LuCI JavaScript and JSON parse
+        run: |
+          # LuCI views are function bodies (top-level "return view.extend")
+          find luci -name '*.js' | while read -r f; do
+            node -e "new Function(require('fs').readFileSync(process.argv[1], 'utf8'))" "$f" || exit 1
+            echo "ok $f"
+          done
+          find luci -name '*.json' | while read -r f; do
+            node -e "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8'))" "$f" || exit 1
+            echo "ok $f"
+          done
+
+      - name: Scripts on OpenWrt 25.12.6 (real uci, jshn, jsonfilter)
+        run: |
+          docker run --rm -v "$PWD:/src:ro" --entrypoint /bin/sh \
+            openwrt/rootfs:x86_64-25.12.6 /src/tests/run.sh
+
   build:
     name: Build for ${{ matrix.arch }}
+    needs: checks
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -40,7 +64,7 @@ jobs:
         uses: openwrt/gh-action-sdk@main
         env:
           ARCH: ${{ matrix.arch }}
-          PACKAGES: pihole-ftl pihole-web pihole
+          PACKAGES: pihole-ftl pihole-web pihole luci-app-pihole
           FEEDNAME: pihole
           # Patches are exported with git, not quilt; their headers differ
           NO_REFRESH_CHECK: 1

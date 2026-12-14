@@ -50,6 +50,36 @@ ftl_set() {
 		echo "pihole: could not set $1" >&2
 }
 
+# --- Who answers DNS: Pi-hole, or dnsmasq while Pi-hole is off ----------------
+# dnsmasq gives up port 53 (port 0) only while Pi-hole is enabled and the
+# failsafe has not taken DNS back; otherwise it answers on its original port.
+# Only touched after the install took DNS over (takeover_done).
+apply_dns_owner() {
+	local want have
+
+	[ "$(opt takeover_done 0)" = 1 ] || return 0
+	if [ "$(opt enabled 1)" = 1 ] && [ "$(opt failsafe_active 0)" != 1 ]; then
+		want=0
+	else
+		want="$(opt saved_dnsmasq_port)"
+	fi
+	have="$(uci -q get dhcp.@dnsmasq[0].port)"
+	[ "$have" = "$want" ] && return 0
+
+	if [ -n "$want" ]; then
+		uci set dhcp.@dnsmasq[0].port="$want"
+	else
+		uci -q delete dhcp.@dnsmasq[0].port
+	fi
+	uci commit dhcp
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	if [ "$want" = 0 ]; then
+		logger -t pihole "Pi-hole is on: it answers DNS, dnsmasq only does DHCP"
+	else
+		logger -t pihole "Pi-hole is off: dnsmasq answers DNS (no blocking)"
+	fi
+}
+
 # --- force_dns: all LAN DNS goes to this router ------------------------------
 apply_force_dns() {
 	if [ "$(opt force_dns 1)" = 1 ]; then
@@ -180,6 +210,7 @@ apply_web() {
 
 case "${1:-all}" in
 	all)
+		apply_dns_owner
 		apply_force_dns
 		apply_encrypted_dns
 		apply_dnssec

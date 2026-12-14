@@ -17,6 +17,8 @@ RAW="https://raw.githubusercontent.com/$REPO"
 KEY=/etc/apk/keys/pihole-openwrt.pem
 REPO_LIST=/etc/apk/repositories.d/pihole.list
 PACKAGES="pihole pihole-web pihole-ftl"
+# The LuCI page (Services → Pi-hole), when the router has LuCI
+[ -d /www/luci-static ] && PACKAGES="$PACKAGES luci-app-pihole"
 
 action=install
 for arg in "$@"; do
@@ -139,8 +141,10 @@ do_install() {
 		echo "    Password:   see the message above, or set one: pihole setpassword"
 		echo "    Blocklists download in about a minute: pihole status"
 	fi
-	echo "    Updates:    apk update && apk upgrade pihole pihole-ftl pihole-web
-                (or run this installer again)"
+	[ -d /www/luci-static ] &&
+		echo "    LuCI:       Services → Pi-hole (status, pause, settings)"
+	echo "    Updates:    run this installer again
+                (or: apk update && apk upgrade $PACKAGES)"
 }
 
 # --- Uninstall ---------------------------------------------------------------
@@ -149,7 +153,12 @@ do_uninstall() {
 	confirm "Remove Pi-hole and give DNS back to dnsmasq?" || die "Cancelled, nothing was changed."
 
 	step "Removing Pi-hole"
-	apk del $PACKAGES || die "apk could not remove the packages."
+	# Only what is installed: apk refuses to remove unknown packages
+	del=""
+	for p in luci-app-pihole pihole pihole-web pihole-ftl; do
+		apk list --installed 2>/dev/null | grep -q "^$p-[0-9]" && del="$del $p"
+	done
+	apk del $del || die "apk could not remove the packages."
 	rm -f "$KEY" "$REPO_LIST" /etc/profile.d/pihole-reinstall.sh
 	ok "Packages and repository removed, dnsmasq answers DNS again"
 
