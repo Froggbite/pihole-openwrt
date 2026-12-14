@@ -43,6 +43,14 @@ runs_as_pihole() {
 group_in_pihole() {
 	pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT name FROM "group";' 2>/dev/null | grep -qx openwrt-ci
 }
+# The pihole CLI can print an API error and still exit 0: check that the
+# domain really landed on the deny list (domainlist type 1), else show why
+cli_deny() {
+	out="$(pihole deny "$1" 2>&1)"
+	pihole-FTL sqlite3 /etc/pihole/gravity.db \
+		"SELECT domain FROM domainlist WHERE type = 1;" 2>/dev/null | grep -qx "$1" && return 0
+	echo "$out" | sed 's/^/    /'; return 1
+}
 dashboard() {
 	code="$(curl -sk -o /dev/null -w '%{http_code}' https://192.168.1.1:8443/admin/)"
 	case "$code" in 200|301|302|307|308) return 0 ;; esac
@@ -59,7 +67,7 @@ running_checks() {
 	wait_for 60 "dashboard answers on 8443" dashboard
 }
 make_state() {
-	check "deny $TEST_DOMAIN" sh -c "pihole deny $TEST_DOMAIN >/dev/null 2>&1"
+	check "deny $TEST_DOMAIN (pihole CLI)" cli_deny "$TEST_DOMAIN"
 	wait_for 30 "$TEST_DOMAIN is blocked" blocked "$TEST_DOMAIN"
 	echo '{"groups":[{"id":"ci","name":"CI","enabled":true,"normal_lists":true,"extra":[],"url":[],"device":["02:00:00:00:00:01"],"network":[]}]}' |
 		/usr/libexec/pihole/groups save >/tmp/groups.out 2>&1

@@ -1,0 +1,18 @@
+diff --git a/advanced/Scripts/api.sh b/advanced/Scripts/api.sh
+--- a/advanced/Scripts/api.sh
++++ b/advanced/Scripts/api.sh
+@@ -32,7 +32,13 @@
+     # Query the API URLs from FTL using CHAOS TXT local.api.ftl
+     # The result is a space-separated enumeration of full URLs
+     # e.g., "http://localhost:80/api/" "https://localhost:443/api/"
+-    chaos_api_list="$(dig +short -p "${DNSport}" chaos txt local.api.ftl @127.0.0.1)"
++    # OpenWrt has no dig: without it, use the router's local API address
++    # (the dashboard port from /etc/config/pihole), as its own scripts do
++    if command -v dig >/dev/null 2>&1; then
++        chaos_api_list="$(dig +short -p "${DNSport}" chaos txt local.api.ftl @127.0.0.1)"
++    else
++        chaos_api_list="\"http://127.0.0.1:$(uci -q get pihole.main.web_port || echo 8080)/api/\""
++    fi
+ 
+     # If the query was not successful, the variable is empty
+     if [ -z "${chaos_api_list}" ]; then
