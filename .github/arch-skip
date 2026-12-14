@@ -1,0 +1,2 @@
+# Architectures that are not built, one per line: <arch> <reason>.
+# They are listed in the README. Empty: every OpenWrt architecture is built.

@@ -1,6 +1,6 @@
-# Pi-hole for OpenWrt (Linksys EA6350 v4)
+# Pi-hole for OpenWrt
 
-OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router. They are built for the **Linksys EA6350 v4** (MediaTek MT7621, `mipsel_24kc`) on **OpenWrt 25.12.6**, and should also work on other `mipsel_24kc` routers running 25.12.x that have enough RAM.
+OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router running **OpenWrt 25.12**. They are built for every CPU family OpenWrt 25.12 supports (see [CPU families](#cpu-families)), and tested on a **Linksys EA6350 v4** (MediaTek MT7621, `mipsel_24kc`).
 
 [![Latest release](https://img.shields.io/github/v/release/Froggbite/pihole-openwrt)](https://github.com/Froggbite/pihole-openwrt/releases/latest)
 
@@ -28,7 +28,12 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 
 ## Build
 
-GitHub Actions builds the packages on every push (see [.github/workflows/build.yml](.github/workflows/build.yml)). The `.apk` files appear under the workflow run's **Artifacts**, and are attached to the release when you push a `v*` tag.
+GitHub Actions builds the packages on every push, for every CPU family (see [.github/workflows/build.yml](.github/workflows/build.yml)):
+
+- **Checks:** the scripts' tests on OpenWrt's own tools, in an OpenWrt container.
+- **Build:** one job per CPU family with the OpenWrt SDK; each build's files, signature and dependencies are checked against OpenWrt's repositories for that family.
+- **Install test:** OpenWrt is booted in a container (procd, netifd, dnsmasq, firewall, rpcd), and the x86_64 build is installed there the way a router would: the last release first, then an upgrade to the new build. It checks that Pi-hole answers DNS from its jail as the `pihole` user, blocks a denied domain, serves the dashboard and LuCI status, keeps settings and device groups through the upgrade, hands DNS to dnsmasq when stopped (failsafe), and gives DNS back on uninstall.
+- **Release** (a `v*` tag): reuses `main`'s build of the same commit when it passed all of the above, attaches one archive per CPU family (`pihole-openwrt-<tag>-<arch>.tar.gz`, with `SHA256SUMS`), and replaces the apk repository on the `packages` branch, which only ever holds the newest release.
 
 To build locally with an OpenWrt 25.12.6 SDK (`ramips/mt7621`), add this repo as a feed:
 
@@ -48,7 +53,7 @@ wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/instal
 
 **[INSTALL.md](INSTALL.md)** walks through it step by step, with updating, uninstalling and troubleshooting.
 
-To install by hand instead, add the repository and key yourself (see `add_repository` in `install.sh`), or download the `.apk` files from the [latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest) and run `apk add --allow-untrusted ./*.apk` (unsigned this way, and without updates through `apk upgrade`). The first blocklist download starts about 20 seconds after Pi-hole comes up. Its log is `/var/log/pihole/pihole_updateGravity.log`.
+To install by hand instead, add the repository and key yourself (see `add_repository` in `install.sh`), or download your CPU family's archive from the [latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest), unpack it and run `apk add --allow-untrusted ./*.apk` (unsigned this way, and without updates through `apk upgrade`). The first blocklist download starts about 20 seconds after Pi-hole comes up. Its log is `/var/log/pihole/pihole_updateGravity.log`.
 
 ## Configure
 
@@ -128,6 +133,14 @@ apk del luci-app-pihole pihole pihole-web pihole-ftl
 (Leave out `luci-app-pihole` if it isn't installed.)
 
 Removing the packages gives DNS back to dnsmasq and removes the cron jobs. `/etc/pihole` is left in place; delete it yourself if you no longer want it.
+
+## CPU families
+
+Packages are built for every package architecture of OpenWrt 25.12 (36 of them, from `aarch64_cortex-a53` to `x86_64`); the installer picks the right one from `/etc/apk/arch`. The list is read from OpenWrt's download server on each build, so new families are added automatically. Families that cannot be built are listed in [.github/arch-skip](.github/arch-skip) with the reason (none at the moment).
+
+Tested on a real router: **`mipsel_24kc`** (Linksys EA6350 v4). Every other family is compiled and its packages are checked in CI, and `x86_64` is also installed and used in the install test, but none has run on real hardware yet. The installer says so on those routers. Please [open an issue](https://github.com/Froggbite/pihole-openwrt/issues) with how it went on yours.
+
+Pi-hole needs about 15 MB of free flash and 128 MB of RAM (see [INSTALL.md](INSTALL.md)), so many small routers cannot run it yet, whatever their CPU.
 
 ## Tested so far
 

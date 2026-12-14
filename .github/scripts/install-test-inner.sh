@@ -1,0 +1,117 @@
+#!/bin/sh
+# The checks of the install test, run inside the booted OpenWrt container
+# by install-test.sh. The checkout is at /src, the build to test at /repo.
+#
+#   PREVIOUS=1  first install the last release from the published repository
+#   SIGNED=1    the build's index is signed (otherwise apk must not check it)
+
+INSTALL="sh /src/install.sh -y"
+TEST_DOMAIN=ci-blocked.example
+FLAGS=""; [ "$SIGNED" = 1 ] || FLAGS="--allow-untrusted"
+fails=0
+
+pass() { echo "  PASS $*"; }
+fail() { echo "  FAIL $*"; fails=$((fails + 1)); }
+step() { echo; echo "== $*"; }
+# check NAME COMMAND...: one try
+check() { n="$1"; shift; if "$@"; then pass "$n"; else fail "$n"; fi; }
+# wait_for SECONDS NAME COMMAND...: retried every 2 s
+wait_for() {
+	s="$1" n="$2"; shift 2
+	t=0
+	while [ $t -lt "$s" ]; do
+		"$@" && { pass "$n (${t}s)"; return 0; }
+		sleep 2; t=$((t + 2))
+	done
+	fail "$n (gave up after ${s}s)"; return 1
+}
+
+owner53() { netstat -lnp 2>/dev/null | awk '$4 ~ /:53$/ { sub(/^[0-9]+\//, "", $NF); print $NF; exit }'; }
+ftl_on_53() { [ "$(owner53)" = pihole-FTL ]; }
+dnsmasq_on_53() { [ "$(owner53)" = dnsmasq ]; }
+resolves() { nslookup "$1" 127.0.0.1 2>/dev/null | awk '/^Name:/ { n = 1 } n && /^Address/ { found = 1 } END { exit !found }'; }
+blocked() { nslookup "$1" 127.0.0.1 2>/dev/null | grep -q 'Address: 0\.0\.0\.0'; }
+ftl_pid() { pgrep -f '^/usr/bin/pihole-FTL' | head -n 1; }
+jailed() {
+	p="$(ftl_pid)"; [ -n "$p" ] || return 1
+	[ "$(readlink "/proc/$p/ns/mnt")" != "$(readlink /proc/1/ns/mnt)" ]
+}
+runs_as_pihole() {
+	p="$(ftl_pid)"; [ -n "$p" ] || return 1
+	[ "$(awk '/^Uid:/ { print $2 }' "/proc/$p/status")" = "$(id -u pihole 2>/dev/null)" ]
+}
+group_in_pihole() {
+	pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT name FROM "group";' 2>/dev/null | grep -qx openwrt-ci
+}
+dashboard() {
+	code="$(curl -sk -o /dev/null -w '%{http_code}' https://192.168.1.1:8443/admin/)"
+	case "$code" in 200|301|302|307|308) return 0 ;; esac
+	echo "    dashboard answered HTTP $code"; return 1
+}
+
+# Pi-hole up and answering; then a deny entry and a device group to carry
+# through the upgrade
+running_checks() {
+	wait_for 120 "pihole-FTL answers DNS on port 53" ftl_on_53
+	wait_for 120 "a real name resolves through Pi-hole" resolves openwrt.org
+	check "FTL runs in its jail" jailed
+	check "FTL runs as the pihole user" runs_as_pihole
+	wait_for 60 "dashboard answers on 8443" dashboard
+}
+make_state() {
+	check "deny $TEST_DOMAIN" sh -c "pihole deny $TEST_DOMAIN >/dev/null 2>&1"
+	wait_for 30 "$TEST_DOMAIN is blocked" blocked "$TEST_DOMAIN"
+	echo '{"groups":[{"id":"ci","name":"CI","enabled":true,"normal_lists":true,"extra":[],"url":[],"device":["02:00:00:00:00:01"],"network":[]}]}' |
+		/usr/libexec/pihole/groups save >/tmp/groups.out 2>&1
+	if grep -q '^Saved 1 groups' /tmp/groups.out; then pass "device group saved"
+	else fail "device group saved"; cat /tmp/groups.out; fi
+	check "device group is in Pi-hole" group_in_pihole
+}
+
+if [ "$PREVIOUS" = 1 ]; then
+	step "Install the last release (published repository)"
+	check "installer" $INSTALL
+	running_checks
+	make_state
+fi
+
+step "Install this build"
+if PIHOLE_INDEX=/repo/packages.adb PIHOLE_KEY=/src/keys/pihole-openwrt.pem PIHOLE_APK_FLAGS="$FLAGS" $INSTALL; then
+	pass "installer"
+else
+	fail "installer"
+fi
+mk=/src/net/pihole/Makefile
+want="pihole-$(sed -n 's/^PKG_VERSION:=//p' $mk)-r$(sed -n 's/^PKG_RELEASE:=//p' $mk)"
+installed_version() { apk list --installed pihole 2>/dev/null | grep -q "^$want "; }
+check "this build is installed ($want)" installed_version
+running_checks
+if [ "$PREVIOUS" = 1 ]; then
+	step "Kept through the upgrade"
+	check "$TEST_DOMAIN still blocked" blocked "$TEST_DOMAIN"
+	check "device group still saved" sh -c '[ "$(uci -q get pihole.ci.name)" = CI ]'
+	check "device group still in Pi-hole" group_in_pihole
+else
+	make_state
+fi
+
+step "LuCI backend"
+apk add $FLAGS luci-app-pihole >/tmp/luci.out 2>&1 || cat /tmp/luci.out
+/etc/init.d/rpcd restart; sleep 2
+check "status says running" sh -c 'ubus call luci.pihole status | jsonfilter -e "@.running" | grep -qx true'
+
+step "Failsafe: dnsmasq takes over when Pi-hole stops"
+/etc/init.d/pihole stop
+wait_for 300 "dnsmasq answers DNS on port 53" dnsmasq_on_53
+check "dnsmasq answers" resolves localhost
+/etc/init.d/pihole start
+
+step "Uninstall"
+check "uninstaller" sh /src/install.sh uninstall -y
+wait_for 60 "dnsmasq answers DNS on port 53" dnsmasq_on_53
+check "packages removed" sh -c '! apk list --installed | grep -q "^pihole-[0-9]"'
+check "dnsmasq answers" resolves localhost
+
+echo
+if [ $fails -eq 0 ]; then echo "Install test passed"; else echo "Install test: $fails check(s) FAILED"; fi
+[ $fails -eq 0 ]

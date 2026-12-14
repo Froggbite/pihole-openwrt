@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=10
+PKG_RELEASE:=11
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -27,7 +27,7 @@ define Package/pihole
   TITLE:=Pi-hole network-wide ad blocking
   URL:=https://pi-hole.net
   DEPENDS:=+pihole-ftl +pihole-web +bash +curl +ca-bundle +jq \
-	+coreutils-mktemp +coreutils-stat +coreutils-sha1sum +procd-ujail +procd-seccomp +ss \
+	+coreutils-mktemp +coreutils-stat +coreutils-sha1sum +procd-ujail +ss \
 	+https-dns-proxy
 endef
 

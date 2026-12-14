@@ -37,25 +37,43 @@ jobs:
       - name: CI scripts parse
         run: for s in .github/scripts/*.sh; do bash -n "$s" && echo "ok $s" || exit 1; done
 
+      - name: CI script tests (build matrix, publishing)
+        run: bash .github/scripts/selftest.sh
+
       - name: Scripts on OpenWrt 25.12.6 (real uci, jshn, jsonfilter)
         run: |
           docker run --rm -v "$PWD:/src:ro" --entrypoint /bin/sh \
             openwrt/rootfs:x86_64-25.12.6 /src/tests/run.sh
 
 
+  # Every package architecture OpenWrt 25.12.6 has (from its download
+  # server), minus those listed in .github/arch-skip
+  archs:
+    name: Architectures
+    runs-on: ubuntu-latest
+    outputs:
+      include: ${{ steps.list.outputs.include }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: List architectures
+        id: list
+        run: |
+          include="$(bash .github/scripts/arch-matrix.sh 25.12.6 .github/arch-skip 2>skipped.txt)" || { cat skipped.txt; exit 1; }
+          echo "include=$include" >> "$GITHUB_OUTPUT"
+          echo "$(jq length <<<"$include") architectures"
+          { echo "### Architectures: $(jq length <<<"$include")"; jq -r '.[] | "- \(.pkg_arch) (\(.target))"' <<<"$include"
+            if [ -s skipped.txt ]; then echo; echo "### Skipped"; sed "s/^/- /" skipped.txt; fi; } >> "$GITHUB_STEP_SUMMARY"
+          cat skipped.txt
+
   build:
     name: Build for ${{ matrix.arch }}
-    needs: checks
+    needs: [checks, archs]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 20
       matrix:
-        include:
-          # Linksys EA6350 v4 (MediaTek MT7621) on OpenWrt 25.12.6
-          - arch: mipsel_24kc-25.12.6
-            pkg_arch: mipsel_24kc
-            openwrt: 25.12.6
-            target: ramips/mt7621
+        include: ${{ fromJSON(needs.archs.outputs.include) }}
 
     env:
       ARTIFACT: pihole-${{ matrix.arch }}
@@ -147,7 +165,6 @@ jobs:
             /src/.github/scripts/verify-packages.sh /dist /src "$PKG_ARCH" "$signed" "$repos"
 
       - uses: actions/upload-artifact@v7
-        if: steps.reuse.outputs.reused != 'true'
         with:
           name: ${{ env.ARTIFACT }}
           path: dist/
@@ -170,22 +187,77 @@ jobs:
             echo "::error title=${f#logs/}::${msg}"
           done
 
+  # Boot OpenWrt in a container and install, upgrade, use and remove the
+  # x86_64 build there like a router would. Every run: a release only
+  # reuses a build of main whose install test passed.
+  install-test:
+    name: Install test (OpenWrt x86_64, booted)
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: pihole-x86_64-25.12.6
+          path: dist
+      - name: Install, upgrade, use and remove Pi-hole
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          signed=1
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
+          bash .github/scripts/install-test.sh openwrt/rootfs:x86_64-25.12.6 dist "$signed"
+
+  # Releases: one archive per architecture on the GitHub release, and the
+  # apk repository routers update from, on the "packages" branch:
+  #   https://raw.githubusercontent.com/<repo>/packages/<arch>/packages.adb
+  # (raw.githubusercontent.com, because release downloads from github.com are
+  # unreachable on some networks). Only the highest release replaces it.
+  publish:
+    name: Publish the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, install-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Release checks
+        id: guards
+        run: |
+          if ! out="$(bash .github/scripts/release-guards.sh "$GITHUB_REF_NAME")"; then echo "$out"; exit 1; fi
+          echo "$out"
+          grep -E '^latest=(true|false)$' <<<"$out" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: pihole-*
+          path: artifacts
+
+      # artifacts/pihole-<pkg_arch>-<version>/ -> repo/<pkg_arch>/, plus one
+      # archive per architecture and their checksums for the release page
+      - name: Archives per architecture
+        run: |
+          mkdir -p repo release
+          for d in artifacts/pihole-*/; do
+            name="$(basename "$d")"; a="${name#pihole-}"; a="${a%-*}"
+            [ -f "$d/packages.adb" ] || { echo "::error::$name has no packages.adb"; exit 1; }
+            cp -r "$d" "repo/$a"
+            tar -C "$d" -czf "release/pihole-openwrt-$GITHUB_REF_NAME-$a.tar.gz" .
+          done
+          (cd release && sha256sum *.tar.gz > SHA256SUMS)
+          ls repo; ls -l release
+
       - name: Attach to release
-        if: env.IS_TAG == 'true'
         uses: softprops/action-gh-release@v3
         with:
-          files: dist/*.apk
+          files: |
+            release/*.tar.gz
+            release/SHA256SUMS
           make_latest: ${{ steps.guards.outputs.latest }}
 
-      # The apk repository that install.sh adds:
-      #   https://raw.githubusercontent.com/<repo>/packages/<arch>/packages.adb
-      # It is served by raw.githubusercontent.com because release downloads
-      # (github.com) are unreachable on some networks. <tag>/ keeps each
-      # release's packages; <arch>/ (what routers update from) only ever
-      # gets the highest release, so re-running an older tag cannot move
-      # routers back.
       - name: Publish to the packages repository
-        if: env.IS_TAG == 'true'
         env:
           LATEST: ${{ steps.guards.outputs.latest }}
-        run: bash .github/scripts/publish-packages.sh "$GITHUB_REF_NAME" "$LATEST" "$PKG_ARCH" dist
+        run: bash .github/scripts/publish-packages.sh "$GITHUB_REF_NAME" "$LATEST" repo

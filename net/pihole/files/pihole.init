@@ -118,6 +118,12 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 
+	# Tracing needs procd-seccomp, which is optional (it does not exist on
+	# every architecture): without it, start normally
+	if [ -n "$TRACE_SYSCALLS" ] && [ ! -x /sbin/utrace ]; then
+		logger -t pihole "trace mode needs the procd-seccomp package (apk add procd-seccomp); starting normally"
+		TRACE_SYSCALLS=
+	fi
 	if [ -n "$TRACE_SYSCALLS" ]; then
 		# "/etc/init.d/pihole trace": record every system call FTL and the
 		# tools it starts make, for a seccomp filter. procd runs traced

@@ -16,6 +16,13 @@ REPO="${REPO:-Froggbite/pihole-openwrt}"
 RAW="https://raw.githubusercontent.com/$REPO"
 KEY=/etc/apk/keys/pihole-openwrt.pem
 REPO_LIST=/etc/apk/repositories.d/pihole.list
+# Package architectures tested on a real router; the others are built and
+# tested in CI only
+TESTED="mipsel_24kc"
+# For testing a build (CI): its index, its key, and extra apk options
+INDEX_URL="${PIHOLE_INDEX:-}"
+KEY_URL="${PIHOLE_KEY:-$RAW/main/keys/pihole-openwrt.pem}"
+APK_FLAGS="${PIHOLE_APK_FLAGS:-}"
 PACKAGES="pihole pihole-web pihole-ftl"
 # The LuCI page (Services → Pi-hole), when the router has LuCI
 [ -d /www/luci-static ] && PACKAGES="$PACKAGES luci-app-pihole"
@@ -65,6 +72,11 @@ check_system() {
 	ARCH="$(cat /etc/apk/arch 2>/dev/null)"
 	[ -n "$ARCH" ] || die "Could not read the package architecture (/etc/apk/arch)."
 	ok "$DISTRIB_DESCRIPTION ($ARCH)"
+	case " $TESTED " in
+		*" $ARCH "*) ;;
+		*) warn "Packages for $ARCH are built and tested in CI, but not yet on a real router."
+		   warn "Please report how it goes: https://github.com/$REPO/issues" ;;
+	esac
 
 	ram_mb=$(awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
 	if [ "$ram_mb" -lt 100 ]; then
@@ -88,16 +100,19 @@ add_repository() {
 	step "Adding the Pi-hole package repository"
 	# Public key: apk refuses packages whose index it does not sign
 	mkdir -p "${KEY%/*}" "${REPO_LIST%/*}"
-	wget -qO "$KEY.tmp" "$RAW/main/keys/pihole-openwrt.pem" &&
+	case "$KEY_URL" in
+		/*) cp "$KEY_URL" "$KEY.tmp" ;;
+		*) wget -qO "$KEY.tmp" "$KEY_URL" ;;
+	esac &&
 		grep -q 'BEGIN PUBLIC KEY' "$KEY.tmp" ||
 		{ rm -f "$KEY.tmp"; die "Could not download the signing key. Check the router's internet connection."; }
 	mv "$KEY.tmp" "$KEY"
 	ok "Signing key: $KEY"
 
-	echo "$RAW/packages/$ARCH/packages.adb" > "$REPO_LIST"
+	echo "${INDEX_URL:-$RAW/packages/$ARCH/packages.adb}" > "$REPO_LIST"
 	ok "Repository: $REPO_LIST"
 
-	apk update >/dev/null 2>/tmp/pihole-apk.log || {
+	apk update $APK_FLAGS >/dev/null 2>/tmp/pihole-apk.log || {
 		sed 's/^/    /' /tmp/pihole-apk.log >&2
 		die "apk could not read the package lists (see above)."
 	}
@@ -130,7 +145,7 @@ do_install() {
 
 	case "$verb" in Update) step "Updating" ;; *) step "Installing" ;; esac
 	# -u: also turns installs from downloaded files (v1.0.x) into repository ones
-	apk add -u $PACKAGES || die "apk could not install the packages (see the messages above)."
+	apk add $APK_FLAGS -u $PACKAGES || die "apk could not install the packages (see the messages above)."
 
 	port="$(uci -q get pihole.main.web_port)"
 	step "Done"

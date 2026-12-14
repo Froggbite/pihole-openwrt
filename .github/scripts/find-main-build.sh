@@ -13,7 +13,7 @@
 
 set -u
 WORKFLOW=".github/workflows/build.yml"
-WAIT_MINUTES="${WAIT_MINUTES:-40}"
+WAIT_MINUTES="${WAIT_MINUTES:-75}"
 SHA="${1:-}"
 
 none() { echo "No reusable build: $*"; exit 1; }
