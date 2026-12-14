@@ -1,7 +1,8 @@
 #!/bin/bash
 # Print the build matrix: one entry for each package architecture that
 # OpenWrt VERSION has, with a target that uses it (for its kernel-module
-# repository), as JSON for strategy.matrix.include.
+# repository), as JSON for strategy.matrix.include. A target's architecture
+# is read from its packages/index.json (profiles.json is missing for some).
 #
 #   arch-matrix.sh VERSION [SKIP_FILE]
 #
@@ -30,7 +31,7 @@ archs="$(dirs "$BASE/packages")" || { echo "Could not list $BASE/packages/" >&2;
 declare -A target
 for t in $(dirs "$BASE/targets" | sort); do
 	for s in $(dirs "$BASE/targets/$t" | sort); do
-		a="$(get "$BASE/targets/$t/$s/profiles.json" 2>/dev/null | jq -r '.arch_packages // empty' 2>/dev/null)"
+		a="$(get "$BASE/targets/$t/$s/packages/index.json" 2>/dev/null | jq -r ".architecture // empty" 2>/dev/null)"
 		[ -n "$a" ] && [ -z "${target[$a]:-}" ] && target[$a]="$t/$s"
 	done
 done

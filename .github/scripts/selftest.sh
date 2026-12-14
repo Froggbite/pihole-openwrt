@@ -16,7 +16,7 @@ trap cleanup EXIT
 echo "== arch-matrix.sh"
 W="$T/www"
 mkdir -p "$W"/packages/{mipsel_24kc,x86_64,aarch64_cortex-a53,riscv64_generic}
-target() { mkdir -p "$W/targets/$1"; echo "{\"arch_packages\":\"$2\"}" > "$W/targets/$1/profiles.json"; }
+target() { mkdir -p "$W/targets/$1/packages"; echo "{\"version\":2,\"architecture\":\"$2\"}" > "$W/targets/$1/packages/index.json"; }
 target ath79/generic mips_24kc
 target mediatek/filogic aarch64_cortex-a53
 target mediatek/mt7622 aarch64_cortex-a53
