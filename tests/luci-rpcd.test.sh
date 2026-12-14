@@ -16,7 +16,7 @@ expect() { # name actual wanted
 }
 
 mkdir -p "$FAKE/bin" /etc/pihole /var/log/pihole /etc/config
-: > "$FAKE/auth.log"; : > "$FAKE/argv.log"; : > "$FAKE/blocking.log"
+: > "$FAKE/auth.log"; : > "$FAKE/argv.log"; : > "$FAKE/blocking.log"; : > "$FAKE/domains.log"
 rm -f /tmp/luci-pihole.sid "$FAKE/valid_sid" "$FAKE/ftl_down"
 echo 0 > "$FAKE/logins"
 
@@ -57,6 +57,12 @@ case "$method $path" in
 	"POST /dns/blocking") echo "$data" >> $FAKE/blocking.log; reply 200 '{"blocking":"disabled","timer":300}' ;;
 	"GET /stats/top_domains?blocked=true&count=10") reply 200 '{"domains":[{"domain":"ads.example","count":9}]}' ;;
 	"GET /stats/top_clients?count=10") reply 200 '{"clients":[{"name":"phone","ip":"192.168.1.5","count":7}]}' ;;
+	"POST /domains/allow/exact"|"POST /domains/deny/exact")
+		echo "$path $data" >> $FAKE/domains.log
+		case "$data" in
+			*dup.example*) reply 201 '{"processed":{"success":[],"errors":[{"item":"dup.example","error":"UNIQUE constraint failed: domainlist.domain, domainlist.type"}]}}' ;;
+			*) reply 201 '{"processed":{"success":[{"item":"x"}],"errors":[]}}' ;;
+		esac ;;
 esac
 reply 404 '{}'
 EOF
@@ -81,7 +87,8 @@ jf() { jsonfilter -s "$1" -e "$2"; }
 
 # --- list ------------------------------------------------------------------
 out="$(sh "$PLUGIN" list)"
-expect "list names 5 methods" "$(jf "$out" '@.status' >/dev/null && jf "$out" '@.blocking.seconds')" 0
+expect "list names the methods" "$(jf "$out" '@.status' >/dev/null && jf "$out" '@.blocking.seconds')" 0
+expect "list: domain and power"     "$(jf "$out" '@.domain.list') $(jf "$out" '@.power.on')" "str true"
 
 # --- status: logs in once, reads everything --------------------------------
 out="$(call status)"
@@ -151,6 +158,44 @@ expect "gravity: log, no colours"   "$(jf "$out" '@.gravity_log[0]')" "[i] Pulli
 sleep 3
 out="$(call status)"
 expect "gravity: finished"          "$(jf "$out" '@.gravity_running')" false
+
+# --- allow / block a domain ------------------------------------------------
+dom() { printf '{"domain":"%s","list":"%s"}\n' "$1" "$2" | call domain; }
+out="$(dom Ads.Example.COM allow)"
+expect "allow: ok"                  "$(jf "$out" '@.ok')" true
+expect "allow: lower case"          "$(jf "$out" '@.domain')" ads.example.com
+expect "allow: endpoint"            "$(tail -n 1 $FAKE/domains.log | cut -d" " -f1)" /domains/allow/exact
+expect "allow: body domain"         "$(jf "$(tail -n 1 $FAKE/domains.log | cut -d" " -f2-)" '@.domain')" ads.example.com
+out="$(dom tracker.example deny)"
+expect "block: endpoint"            "$(tail -n 1 $FAKE/domains.log | cut -d" " -f1)" /domains/deny/exact
+out="$(dom dup.example allow)"
+expect "duplicate: not ok"          "$(jf "$out" '@.ok')" false
+expect "duplicate: message"         "$(jf "$out" '@.error')" "dup.example is already on this list"
+n=$(wc -l < $FAKE/domains.log)
+for bad in "bad domain" "a;reboot" "\$(reboot)" "-x.example" "x..example" ".example" "x.example." "" "$(printf 'a%.0s' $(seq 254))"; do
+	out="$(dom "$bad" allow)"
+	expect "invalid refused: $(echo "$bad" | cut -c1-20)" "$(jf "$out" '@.ok')" false
+done
+out="$(dom ok.example allowlist)"
+expect "unknown list refused"       "$(jf "$out" '@.ok')" false
+expect "invalid: no API calls"      "$(wc -l < $FAKE/domains.log)" "$n"
+touch $FAKE/ftl_down
+out="$(dom ok.example allow)"
+expect "ftl down: refused"          "$(jf "$out" '@.error')" "Pi-hole is not running"
+rm -f $FAKE/ftl_down
+
+# --- Pi-hole on / off ----------------------------------------------------------
+mkdir -p /etc/init.d
+printf '#!/bin/sh\necho "$*" >> /tmp/fakeapi/init.log\n' > /etc/init.d/pihole; chmod +x /etc/init.d/pihole
+: > $FAKE/init.log
+out="$(echo '{"on":false}' | call power)"; sleep 2
+expect "off: ok"                    "$(jf "$out" '@.ok')" true
+expect "off: enabled 0"             "$(uci -q get pihole.main.enabled)" 0
+expect "off: restarted"             "$(cat $FAKE/init.log)" restart
+out="$(echo '{"on":"maybe"}' | call power)"
+expect "bad value refused"          "$(jf "$out" '@.ok') $(uci -q get pihole.main.enabled)" "false 0"
+out="$(echo '{"on":true}' | call power)"; sleep 2
+expect "on: enabled 1"              "$(uci -q get pihole.main.enabled)" 1
 
 # --- plain HTTP dashboard -----------------------------------------------------
 uci set pihole.main.web_https=0; uci commit pihole

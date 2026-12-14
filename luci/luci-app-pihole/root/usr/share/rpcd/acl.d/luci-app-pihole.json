@@ -9,7 +9,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.pihole": [ "blocking", "restart", "gravity" ]
+				"luci.pihole": [ "blocking", "restart", "gravity", "domain", "power" ]
 			},
 			"uci": [ "pihole" ]
 		}

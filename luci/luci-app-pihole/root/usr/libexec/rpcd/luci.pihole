@@ -100,7 +100,7 @@ gravity_running() {
 gravity_log() {
 	[ -f "$GRAVITY_LOG" ] || return 0
 	tr '\r' '\n' < "$GRAVITY_LOG" | tr -d '\033' |
-		sed 's/\[[0-9;]*m//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tail -n 12
+		sed 's/\[[0-9;]*m//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tail -n 20
 }
 
 dashboard_url() {
@@ -234,9 +234,69 @@ do_gravity() {
 	json_dump
 }
 
+do_domain() {
+	local input domain list err
+	read -r input
+	domain="$(jsonfilter -s "$input" -e '@.domain' 2>/dev/null | tr 'A-Z' 'a-z')"
+	list="$(jsonfilter -s "$input" -e '@.list' 2>/dev/null)"
+
+	json_init
+	case "$list" in
+		allow|deny) ;;
+		*) json_add_boolean ok 0; json_add_string error "Unknown list: choose allow or block"; json_dump; return ;;
+	esac
+	# An exact host name: letters, digits, - and _, dot-separated labels
+	if [ ${#domain} -gt 253 ] || ! printf '%s\n' "$domain" |
+		grep -qE '^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?$'; then
+		json_add_boolean ok 0; json_add_string error "Not a valid domain name"; json_dump; return
+	fi
+	if ! ftl_running; then
+		json_add_boolean ok 0; json_add_string error "Pi-hole is not running"; json_dump; return
+	fi
+
+	if api POST "/domains/$list/exact" "$(json_init; json_add_string domain "$domain";
+		json_add_string comment "Added in LuCI"; json_dump)"; then
+		err="$(jget '@.processed.errors[0].error')"
+		json_init
+		if [ -n "$err" ]; then
+			json_add_boolean ok 0
+			case "$err" in
+				*UNIQUE*) json_add_string error "$domain is already on this list" ;;
+				*) json_add_string error "Pi-hole refused $domain: $err" ;;
+			esac
+		else
+			json_add_boolean ok 1
+			json_add_string domain "$domain"
+		fi
+	else
+		json_init
+		json_add_boolean ok 0
+		json_add_string error "Pi-hole did not accept the request (HTTP $code)"
+	fi
+	json_dump
+}
+
+# Pi-hole on or off. Off hands DNS to the router's dnsmasq (no blocking).
+do_power() {
+	local input on
+	read -r input
+	on="$(jsonfilter -s "$input" -e '@.on' 2>/dev/null)"
+	json_init
+	case "$on" in
+		true) uci set pihole.main.enabled=1 ;;
+		false) uci set pihole.main.enabled=0 ;;
+		*) json_add_boolean ok 0; json_add_string error "on must be true or false"; json_dump; return ;;
+	esac
+	uci commit pihole
+	# In the background: a restart can take longer than rpcd waits
+	( sleep 1; /etc/init.d/pihole restart ) </dev/null >/dev/null 2>&1 &
+	json_add_boolean ok 1
+	json_dump
+}
+
 case "$1" in
 	list)
-		echo '{"status":{},"top":{},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{}}'
+		echo '{"status":{},"top":{},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true}}'
 		;;
 	call)
 		case "$2" in
@@ -245,6 +305,8 @@ case "$1" in
 			blocking) do_blocking ;;
 			restart) do_restart ;;
 			gravity) do_gravity ;;
+			domain) do_domain ;;
+			power) do_power ;;
 			*) echo '{"error":"unknown method"}' ;;
 		esac
 		;;

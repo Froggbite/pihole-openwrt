@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-pihole
 PKG_VERSION:=1.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_LICENSE:=EUPL-1.2
 
@@ -35,7 +35,7 @@ endef
 
 define Package/luci-app-pihole/install
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/pihole
-	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/pihole/overview.js \
+	$(INSTALL_DATA) ./htdocs/luci-static/resources/view/pihole/*.js \
 		$(1)/www/luci-static/resources/view/pihole/
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd
 	$(INSTALL_BIN) ./root/usr/libexec/rpcd/luci.pihole $(1)/usr/libexec/rpcd/

@@ -54,7 +54,12 @@ To install by hand instead, add the repository and key yourself (see `add_reposi
 
 ### LuCI page
 
-If the router has LuCI, the installer adds `luci-app-pihole`: **Services → Pi-hole** in the router's web interface. It shows whether Pi-hole is running, whether blocking is on, today's queries and blocked queries, the number of blocked domains, free memory and the versions. Its buttons pause blocking (30 s, 5 min, 1 h or until turned on), turn it back on, update the blocklists (showing the log), restart Pi-hole and open the Pi-hole dashboard. It lists today's top blocked domains and busiest clients, and has the settings below in three tabs. The page talks to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.pihole`) that logs in to Pi-hole's API on the router with Pi-hole's own CLI password; that password never reaches the browser.
+If the router has LuCI, the installer adds `luci-app-pihole`: **Services → Pi-hole** in the router's web interface, with two pages.
+
+- **Overview:** a coloured banner says what Pi-hole is doing (blocking on, paused with a countdown, off, or not answering) and offers the control that fits: pause blocking (30 s, 5 min, 15 min, 1 h, a number of minutes you choose, or until turned back on), turn it back on, turn Pi-hole on, or restart it. Cards show today's queries, the share blocked, the domains on the blocklists and free memory. You can allow or block a domain, allow one of today's most blocked domains with one click, and update the blocklists (progress in a pop-up). It also lists the busiest devices, opens the Pi-hole dashboard, and restarts or turns off Pi-hole. Restart and Turn off ask first, because DNS pauses for a few seconds.
+- **Settings:** the options below, grouped as Pi-hole and failsafe, Privacy and security, Dashboard access, and History and updates.
+
+The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.pihole`) that logs in to Pi-hole's API on the router with Pi-hole's own CLI password; that password never reaches the browser.
 
 ### Settings
 

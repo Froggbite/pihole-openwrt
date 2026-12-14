@@ -3,11 +3,26 @@
 		"title": "Pi-hole",
 		"order": 60,
 		"action": {
-			"type": "view",
-			"path": "pihole/overview"
+			"type": "firstchild"
 		},
 		"depends": {
 			"acl": [ "luci-app-pihole" ]
+		}
+	},
+	"admin/services/pihole/overview": {
+		"title": "Overview",
+		"order": 10,
+		"action": {
+			"type": "view",
+			"path": "pihole/overview"
+		}
+	},
+	"admin/services/pihole/settings": {
+		"title": "Settings",
+		"order": 20,
+		"action": {
+			"type": "view",
+			"path": "pihole/settings"
 		}
 	}
 }
