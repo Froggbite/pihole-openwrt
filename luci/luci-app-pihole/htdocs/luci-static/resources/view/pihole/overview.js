@@ -19,6 +19,7 @@ const callRestart = rpc.declare({ object: 'luci.pihole', method: 'restart' });
 const callGravity = rpc.declare({ object: 'luci.pihole', method: 'gravity' });
 const callDomain = rpc.declare({ object: 'luci.pihole', method: 'domain', params: [ 'domain', 'list' ] });
 const callPower = rpc.declare({ object: 'luci.pihole', method: 'power', params: [ 'on' ] });
+const callGroupsInfo = rpc.declare({ object: 'luci.pihole', method: 'groups_info' });
 
 const PAUSE_CHOICES = [
 	[ '30', _('30 seconds') ],
@@ -110,6 +111,16 @@ function usbNotice(st) {
 	return null;
 }
 
+// IP address → name of the device group it is in (from the leases)
+function groupsByIp(info) {
+	const names = {}, map = {};
+	((info && info.groups) || []).forEach(g => { names[g.id] = g.name; });
+	((info && info.devices) || []).forEach(d => {
+		if (d.ip && d.group && names[d.group]) map[d.ip] = names[d.group];
+	});
+	return map;
+}
+
 function button(label, cls, handler) {
 	return E('button', { 'class': 'cbi-button ' + cls, 'click': handler }, label);
 }
@@ -149,7 +160,8 @@ return view.extend({
 	load() {
 		return Promise.all([
 			callStatus().catch(() => ({})),
-			callInsights().catch(() => ({}))
+			callInsights().catch(() => ({})),
+			callGroupsInfo().catch(() => ({}))
 		]);
 	},
 
@@ -470,6 +482,8 @@ return view.extend({
 			return E('p', { 'class': 'ph-muted' }, _('No devices yet.'));
 		const blocked = {};
 		blockedClients.forEach(c => { blocked[c.ip] = c.count; });
+		const groupOf = this.groupOf || {};
+		const withGroups = Object.keys(groupOf).length > 0;
 		const rows = clients.slice(0, 8).map(c => {
 			const b = blocked[c.ip] || 0;
 			const share = c.count ? 100 * b / c.count : 0;
@@ -477,7 +491,8 @@ return view.extend({
 				E('td', { 'class': 'td left' }, c.name ? [ c.name, ' ', E('span', { 'class': 'ph-muted' }, c.ip) ] : c.ip),
 				E('td', { 'class': 'td right' }, fmtNumber(c.count)),
 				E('td', { 'class': 'td right' }, fmtNumber(b)),
-				E('td', { 'class': 'td right' }, share.toFixed(0) + ' %')
+				E('td', { 'class': 'td right' }, share.toFixed(0) + ' %'),
+				withGroups ? E('td', { 'class': 'td' }, groupOf[c.ip] || '') : ''
 			]);
 		});
 		return E([], [
@@ -486,7 +501,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, _('Device')),
 					E('th', { 'class': 'th right' }, _('Queries')),
 					E('th', { 'class': 'th right' }, _('Blocked')),
-					E('th', { 'class': 'th right' }, _('Share blocked'))
+					E('th', { 'class': 'th right' }, _('Share blocked')),
+					withGroups ? E('th', { 'class': 'th' }, _('Group')) : ''
 				])
 			].concat(rows)),
 			E('p', { 'class': 'ph-muted' }, _('A device with a high share blocked (often a smart TV or an app) is sending a lot of ads or tracking.'))
@@ -780,7 +796,8 @@ return view.extend({
 		window.setTimeout(step, 1000);
 	},
 
-	render([ status, insights ]) {
+	render([ status, insights, groups ]) {
+		this.groupOf = groupsByIp(groups);
 		document.head.appendChild(E('style', {}, CSS));
 
 		this.cardsNode = E('div');

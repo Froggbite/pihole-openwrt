@@ -3,13 +3,13 @@
 		"description": "Grant access to Pi-hole status, controls and settings",
 		"read": {
 			"ubus": {
-				"luci.pihole": [ "status", "insights", "check", "usb_status" ]
+				"luci.pihole": [ "status", "insights", "check", "usb_status", "groups_info" ]
 			},
 			"uci": [ "pihole" ]
 		},
 		"write": {
 			"ubus": {
-				"luci.pihole": [ "blocking", "restart", "gravity", "domain", "power", "usb_run" ]
+				"luci.pihole": [ "blocking", "restart", "gravity", "domain", "power", "usb_run", "groups_save" ]
 			},
 			"uci": [ "pihole" ]
 		}

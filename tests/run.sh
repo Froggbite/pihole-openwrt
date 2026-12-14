@@ -5,6 +5,8 @@
 
 dir="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p /var/lock /var/run /tmp
+# Shared shell libraries of the pihole package, from this checkout
+export PIHOLE_API_LIB="$dir/../net/pihole/files/api-lib.sh"
 status=0
 for t in "$dir"/*.test.sh; do
 	echo "== ${t##*/}"

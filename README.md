@@ -57,6 +57,7 @@ To install by hand instead, add the repository and key yourself (see `add_reposi
 If the router has LuCI, the installer adds `luci-app-pihole`: **Services → Pi-hole** in the router's web interface, with two pages.
 
 - **Overview:** a coloured banner says what Pi-hole is doing (blocking on, paused with a countdown, off, or not answering) and offers the control that fits: pause blocking (30 s, 5 min, 15 min, 1 h, a number of minutes you choose, or until turned back on), turn it back on, turn Pi-hole on, or restart it. Cards show today's queries, the share blocked, the domains on the blocklists and free memory. Allow and Block first look the domain up and show what they found: whether it exists on the internet (asked past Pi-hole, so a blocked name still shows), which blocklists or own-list entries hold it, and whether Pi-hole blocks it today. Then they confirm, or explain why the change would do nothing (e.g. a domain on the allowlist cannot be blocked: the allowlist always wins). **Update blocklists now** shows its progress in a pop-up. A **Today** panel has four views: **Activity** (queries and blocked queries per 10 minutes over 24 hours, with a query scale and hour marks; pointing at a bar shows its blocked, cached and internet counts, and unusual 10-minute slots, with more than 3× the usual traffic or a much higher blocked share, are marked and listed with the reason), **Recently blocked** (the last 10, each with Allow), **Devices** (queries, blocked and share blocked per device) and **How DNS was answered** (blocked, from the router's memory, or asked on the internet, with each internet server's average answer time, rated fast, normal or slow). It also opens the Pi-hole dashboard, and restarts or turns off Pi-hole. Restart and Turn off ask first, because DNS pauses for a few seconds.
+- **Groups:** give chosen devices their own blocking, see Device groups below.
 - **USB storage:** set up a USB drive for the blocklists and query history, see USB storage below.
 - **Settings:** the options below, grouped as Pi-hole and failsafe, Privacy and security, Dashboard access, and History and updates.
 
@@ -83,6 +84,24 @@ The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.
 | `update_notice` | `1` | Daily check for newer packaged Pi-hole versions |
 
 Everything else is set in the dashboard or with `pihole-FTL --config`.
+
+### Device groups
+
+Devices can get their own blocking: stricter lists for children's tablets, or none for a work laptop or a TV whose app breaks. In LuCI, **Services → Pi-hole → Groups**:
+
+- **Add group** offers starting points:
+  - **Strict:** the normal lists plus adult and gambling;
+  - **Unfiltered:** no blocking;
+  - **Guest network:** a whole network; only offered when the router has a network besides LAN;
+  - an empty group.
+- **Each group** chooses whether the normal blocklists apply, and which extra lists it adds: ready-made Adult content (~77k domains), Gambling (~7k), Social media (~4k) and HaGeZi Pro (~234k; best with a USB drive), plus any blocklist addresses you paste.
+- **Members:** devices are ticked from the router's DHCP leases, or added by MAC address. A whole network (for example a guest Wi-Fi network you add later) can be a member too. A device can be in one group; devices in no group keep the normal blocking.
+
+**How it's applied:** Save & Apply stores the groups in `/etc/config/pihole` (`config group` sections) and applies them to Pi-hole through its API, straight away and without a restart. New lists are downloaded with a blocklist update. In Pi-hole they appear as groups named `openwrt-<id>`, and as clients and blocklists with comments starting `OpenWrt:`. They are re-applied on every Pi-hole start, so changes to them in the dashboard are undone. Groups, clients and lists you make in the dashboard yourself are left alone; a list of yours that a LuCI group also uses only gains or loses that group.
+
+**What's matched:** a device is matched by its MAC address, which also covers its IPv6 addresses. A phone that picks a new private Wi-Fi address after a reset has to be ticked again. In an unfiltered group nothing is blocked, not even encrypted-DNS servers or your own block entries.
+
+Without LuCI: edit the `config group` sections (example in `/etc/config/pihole`), then run `/usr/libexec/pihole/groups apply`.
 
 ### USB storage
 

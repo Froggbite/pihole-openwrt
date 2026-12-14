@@ -150,6 +150,10 @@ start_service() {
 	[ "$usb" = ok ] && jail_rw "$USB_DIR"
 	procd_close_instance
 
+	# Device groups (LuCI: Services, Pi-hole, Groups), applied once the API
+	# answers, so changes made to them in the dashboard are undone
+	( /usr/libexec/pihole/groups apply --wait >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+
 	# First start (or a failed first download): build the blocklist database
 	# once DNS is up.
 	if [ ! -s "$gravity" ]; then

@@ -32,6 +32,10 @@ In the router's own web interface (LuCI), **Services → Pi-hole** shows the sta
 
 Blocking starts on its own once the blocklist has downloaded, about a minute after installing. Your devices need nothing set up, because the router already gives them its DNS. Devices pick up the change the next time they reconnect, or straight away if you toggle their Wi-Fi.
 
+### Optional: different blocking for some devices
+
+In LuCI, open **Services → Pi-hole → Groups**, choose for example **Strict** or **Unfiltered**, click **Add group**, tick the devices, and click **Save & Apply**. Devices in no group keep the normal blocking.
+
 ### Optional: keep Pi-hole's data on a USB drive
 
 With a USB drive in the router's USB port, much larger blocklists fit and the query history is kept for 30 days, also across restarts. In LuCI, open **Services → Pi-hole → Settings**, click **Install USB support**, then **Erase and use for Pi-hole** next to the drive. The drive is erased, so use one without anything you need on it. If the drive is ever missing, Pi-hole carries on with the blocklists it had before.

@@ -20,6 +20,7 @@ USB_JOB=/tmp/luci-pihole-usb.job
 USB_JOB_PID=/tmp/luci-pihole-usb.pid
 USB_JOB_RC=/tmp/luci-pihole-usb.rc
 USB_JOB_LOG=/tmp/luci-pihole-usb.log
+GROUPS_TOOL="${PIHOLE_GROUPS_TOOL:-/usr/libexec/pihole/groups}"
 
 # USB storage state (usb_state, usb_space, $USB_PAUSED, ...)
 . "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
@@ -29,69 +30,8 @@ NL="
 BODY=/tmp/luci-pihole.$$
 trap 'rm -f "$BODY" "$BODY.log"' EXIT
 
-opt() {
-	local v
-	v="$(uci -q get "pihole.main.$1")"
-	echo "${v:-$2}"
-}
-
-api_url() { echo "http://127.0.0.1:$(opt web_port 8080)/api$1"; }
-
-# One request; the response body ends up in $BODY, the status in $code
-api_req() {
-	local method="$1" path="$2" data="$3"
-	[ -f "$SID_HDR" ] || (umask 077; : > "$SID_HDR")
-	if [ -n "$data" ]; then
-		code=$(echo "$data" | curl -s -m 3 -o "$BODY" -w '%{http_code}' \
-			-X "$method" -H "@$SID_HDR" -H 'Content-Type: application/json' \
-			--data @- "$(api_url "$path")")
-	else
-		code=$(curl -s -m 3 -o "$BODY" -w '%{http_code}' \
-			-X "$method" -H "@$SID_HDR" "$(api_url "$path")")
-	fi
-}
-
-# Log in with the CLI password and keep the session id for later calls
-login() {
-	local sid
-	[ -r "$CLI_PW" ] || return 1
-	# Built in a subshell, so a reply being assembled with jshn is kept
-	code=$( (json_init; json_add_string password "$(cat "$CLI_PW")"; json_dump) |
-		curl -s -m 3 -o "$BODY" -w '%{http_code}' -X POST \
-		-H 'Content-Type: application/json' --data @- "$(api_url /auth)")
-	sid="$(jsonfilter -i "$BODY" -e '@.session.sid' 2>/dev/null)"
-	(
-		umask 077
-		if [ -n "$sid" ] && [ "$sid" != null ]; then
-			echo "X-FTL-SID: $sid" > "$SID_HDR"
-		else
-			: > "$SID_HDR"	# no password set: no session needed
-		fi
-	)
-	[ "$(jsonfilter -i "$BODY" -e '@.session.valid' 2>/dev/null)" = true ]
-}
-
-# Request with one new login when the cached session has expired
-api() {
-	api_req "$@"
-	if [ "$code" = 401 ]; then
-		login && api_req "$@"
-	fi
-	[ "$code" -ge 200 ] 2>/dev/null && [ "$code" -lt 300 ]
-}
-
-jget() { jsonfilter -i "$BODY" -e "$1" 2>/dev/null; }
-
-# A whole number from the response, 0 if missing
-jnum() {
-	local v
-	v="$(jget "$1")"
-	v="${v%%.*}"
-	case "$v" in
-		''|*[!0-9]*) echo 0 ;;
-		*) echo "$v" ;;
-	esac
-}
+# Pi-hole API helpers: opt, api, jget, jnum, urlenc (package pihole)
+. "${PIHOLE_API_LIB:-/usr/libexec/pihole/api-lib.sh}"
 
 version() { sed -n "s/^$1=//p" "$VERSIONS" 2>/dev/null | head -n 1; }
 
@@ -322,22 +262,31 @@ do_restart() {
 	json_dump
 }
 
-do_gravity() {
-	json_init
+# Starts a blocklist update in the background; prints why not, if it cannot
+start_gravity() {
 	if gravity_running; then
-		json_add_boolean ok 0
-		json_add_string error "A blocklist update is already running"
+		echo "A blocklist update is already running"
+		return 1
 	elif [ -s "$USB_PAUSED" ]; then
-		json_add_boolean ok 0
-		json_add_string error "Blocklist updates are paused: $(cat "$USB_PAUSED")"
-	else
-		mkdir -p "${GRAVITY_LOG%/*}"
-		(
-			/usr/bin/pihole -g > "$GRAVITY_LOG" 2>&1
-			rm -f "$GRAVITY_PID"
-		) </dev/null >/dev/null 2>&1 &
-		echo $! > "$GRAVITY_PID"
+		echo "Blocklist updates are paused: $(cat "$USB_PAUSED")"
+		return 1
+	fi
+	mkdir -p "${GRAVITY_LOG%/*}"
+	(
+		/usr/bin/pihole -g > "$GRAVITY_LOG" 2>&1
+		rm -f "$GRAVITY_PID"
+	) </dev/null >/dev/null 2>&1 &
+	echo $! > "$GRAVITY_PID"
+}
+
+do_gravity() {
+	local why
+	json_init
+	if why="$(start_gravity)"; then
 		json_add_boolean ok 1
+	else
+		json_add_boolean ok 0
+		json_add_string error "$why"
 	fi
 	json_dump
 }
@@ -476,9 +425,54 @@ do_usb_run() {
 	json_dump
 }
 
+# --- device groups ---
+
+# Groups, known devices, networks and the ready-made lists, plus what the
+# page needs for size warnings
+do_groups_info() {
+	if [ -x "$GROUPS_TOOL" ] && "$GROUPS_TOOL" info > "$BODY" 2>/dev/null; then
+		json_load "$(cat "$BODY")"
+	else
+		json_init
+	fi
+	json_add_boolean usb_active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
+	json_add_int flash_free_kb "$(df -Pk /etc/pihole 2>/dev/null | awk 'NR == 2 { print $4 }')"
+	json_dump
+}
+
+# {"groups":[...]}: checked and saved by the groups tool, then applied;
+# new blocklists start a blocklist update
+do_groups_save() {
+	local input rc why
+	read -r input
+	printf '%s\n' "$input" | "$GROUPS_TOOL" save > "$BODY.log" 2>&1
+	rc=$?
+	json_init
+	if [ "$rc" = 1 ] && ! grep -q '^Saved ' "$BODY.log"; then
+		json_add_boolean ok 0
+		json_add_string error "$(sed -n 's/^Error: //p' "$BODY.log" | tail -n 1)"
+		json_dump
+		return
+	fi
+	json_add_boolean ok 1
+	[ "$rc" = 1 ] && json_add_string notice "Saved. Pi-hole is not answering right now; the groups are applied when it runs again."
+	json_add_array warnings
+	sed -n 's/^Warning: //p' "$BODY.log" > "$BODY"
+	while IFS= read -r why; do json_add_string "" "$why"; done < "$BODY"
+	json_close_array
+	if [ "$rc" = 2 ]; then
+		if why="$(start_gravity)"; then
+			json_add_boolean gravity_started 1
+		else
+			json_add_string gravity_error "$why"
+		fi
+	fi
+	json_dump
+}
+
 case "$1" in
 	list)
-		echo '{"status":{},"insights":{},"check":{"domain":"str"},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true},"usb_status":{},"usb_run":{"action":"str","device":"str"}}'
+		echo '{"status":{},"insights":{},"check":{"domain":"str"},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true},"usb_status":{},"usb_run":{"action":"str","device":"str"},"groups_info":{},"groups_save":{"groups":[]}}'
 		;;
 	call)
 		case "$2" in
@@ -492,6 +486,8 @@ case "$1" in
 			power) do_power ;;
 			usb_status) do_usb_status ;;
 			usb_run) do_usb_run ;;
+			groups_info) do_groups_info ;;
+			groups_save) do_groups_save ;;
 			*) echo '{"error":"unknown method"}' ;;
 		esac
 		;;

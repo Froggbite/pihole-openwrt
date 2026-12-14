@@ -17,6 +17,14 @@
 			"path": "pihole/overview"
 		}
 	},
+	"admin/services/pihole/groups": {
+		"title": "Groups",
+		"order": 15,
+		"action": {
+			"type": "view",
+			"path": "pihole/groups"
+		}
+	},
 	"admin/services/pihole/settings": {
 		"title": "Settings",
 		"order": 20,
