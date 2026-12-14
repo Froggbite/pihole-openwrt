@@ -6,9 +6,14 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      reuse_sha:
+        description: "Test only: verify main's build of this commit as a release would (never publishes)"
+        required: false
 
 permissions:
   contents: write # attach packages to releases on tags
+  actions: read # find and download main's build for a release
 
 jobs:
   checks:
@@ -29,10 +34,14 @@ jobs:
             echo "ok $f"
           done
 
+      - name: CI scripts parse
+        run: for s in .github/scripts/*.sh; do bash -n "$s" && echo "ok $s" || exit 1; done
+
       - name: Scripts on OpenWrt 25.12.6 (real uci, jshn, jsonfilter)
         run: |
           docker run --rm -v "$PWD:/src:ro" --entrypoint /bin/sh \
             openwrt/rootfs:x86_64-25.12.6 /src/tests/run.sh
+
 
   build:
     name: Build for ${{ matrix.arch }}
@@ -41,17 +50,54 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arch:
-          # Linksys EA6350 v4 (MediaTek MT7621, ramips/mt7621) on OpenWrt 25.12.6
-          - mipsel_24kc-25.12.6
+        include:
+          # Linksys EA6350 v4 (MediaTek MT7621) on OpenWrt 25.12.6
+          - arch: mipsel_24kc-25.12.6
+            pkg_arch: mipsel_24kc
+            openwrt: 25.12.6
+            target: ramips/mt7621
+
+    env:
+      ARTIFACT: pihole-${{ matrix.arch }}
+      PACKAGES: pihole-ftl pihole-web pihole luci-app-pihole
+      PKG_ARCH: ${{ matrix.pkg_arch }}
+      GH_TOKEN: ${{ github.token }}
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      # Test only (Actions → Build packages → Run workflow): take the build of
+      # main for this commit as a release would, then verify it. Never publishes.
+      REUSE_SHA: ${{ github.event.inputs.reuse_sha }}
 
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags and main, for the release checks
 
-      # Releases are installed from a signed repository: never publish one
+      # Tag is vX.Y.Z, on main; only the highest tag becomes the latest
+      - name: Release checks
+        id: guards
+        if: env.IS_TAG == 'true'
+        run: |
+          if ! out="$(bash .github/scripts/release-guards.sh "$GITHUB_REF_NAME")"; then echo "$out"; exit 1; fi
+          echo "$out"
+          grep -E '^latest=(true|false)$' <<<"$out" >> "$GITHUB_OUTPUT"
+
+      # A release reuses main's finished build of the same commit instead of
+      # compiling it again (saves about 11 minutes); any doubt -> build
+      - name: Reuse main's build of this commit
+        id: reuse
+        if: env.IS_TAG == 'true' || env.REUSE_SHA != ''
+        run: |
+          sha="${REUSE_SHA:-$(git rev-parse "$GITHUB_REF_NAME^{commit}")}"
+          if out="$(bash .github/scripts/find-main-build.sh "$sha" "$ARTIFACT" dist)"; then
+            echo "$out"; echo "reused=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out"; echo "Building instead."; echo "reused=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Releases are installed from a signed repository: never build one
       # without the key (pull requests and other branches build unsigned)
       - name: Check the signing key
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.IS_TAG == 'true' && steps.reuse.outputs.reused != 'true'
         env:
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
         run: |
@@ -61,10 +107,10 @@ jobs:
           }
 
       - name: Build with the OpenWrt SDK
+        if: steps.reuse.outputs.reused != 'true'
         uses: openwrt/gh-action-sdk@main
         env:
           ARCH: ${{ matrix.arch }}
-          PACKAGES: pihole-ftl pihole-web pihole luci-app-pihole
           FEEDNAME: pihole
           # Patches are exported with git, not quilt; their headers differ
           NO_REFRESH_CHECK: 1
@@ -75,19 +121,35 @@ jobs:
           PRIVATE_KEY: ${{ secrets.APK_SIGNING_KEY }}
 
       - name: Collect packages
+        if: steps.reuse.outputs.reused != 'true'
         run: |
           mkdir -p dist
           # Only this feed's packages and index; the SDK also leaves built
           # dependencies under bin/packages
           dir="$(dirname "$(find bin/packages -path '*/pihole/pihole-[0-9]*.apk' | head -n 1)")"
+          [ "$(basename "$(dirname "$dir")")" = "$PKG_ARCH" ] ||
+            { echo "::error::Packages were built for $(basename "$(dirname "$dir")"), not $PKG_ARCH"; exit 1; }
           cp "$dir"/*.apk "$dir/packages.adb" dist/
-          # The package architecture (e.g. mipsel_24kc) names the repository
-          echo "PKG_ARCH=$(basename "$(dirname "$dir")")" >> "$GITHUB_ENV"
           ls -l dist
 
+      # Every build, built or reused: exactly the expected files, an index
+      # signed by keys/pihole-openwrt.pem, packages matching the index, and
+      # dependencies that OpenWrt's own repositories provide
+      - name: Verify packages
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          signed=1
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
+          repos="$(bash .github/scripts/openwrt-repos.sh "${{ matrix.openwrt }}" "${{ matrix.target }}" "$PKG_ARCH" | tr '\n' ' ')"
+          docker run --rm -e PACKAGES -v "$PWD/dist:/dist:ro" -v "$PWD:/src:ro" --entrypoint /bin/sh \
+            openwrt/rootfs:x86_64-${{ matrix.openwrt }} \
+            /src/.github/scripts/verify-packages.sh /dist /src "$PKG_ARCH" "$signed" "$repos"
+
       - uses: actions/upload-artifact@v7
+        if: steps.reuse.outputs.reused != 'true'
         with:
-          name: pihole-${{ matrix.arch }}
+          name: ${{ env.ARTIFACT }}
           path: dist/
 
       - uses: actions/upload-artifact@v7
@@ -95,6 +157,7 @@ jobs:
         with:
           name: build-logs-${{ matrix.arch }}
           path: logs/
+          if-no-files-found: ignore
 
       # Annotations are readable without signing in, unlike job logs and
       # artifacts: publish the end of each failed package log as one.
@@ -108,34 +171,21 @@ jobs:
           done
 
       - name: Attach to release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.IS_TAG == 'true'
         uses: softprops/action-gh-release@v3
         with:
           files: dist/*.apk
+          make_latest: ${{ steps.guards.outputs.latest }}
 
       # The apk repository that install.sh adds:
       #   https://raw.githubusercontent.com/<repo>/packages/<arch>/packages.adb
       # It is served by raw.githubusercontent.com because release downloads
-      # (github.com) are unreachable on some networks. <arch>/ always holds
-      # the latest release; <tag>/ keeps each release's packages.
+      # (github.com) are unreachable on some networks. <tag>/ keeps each
+      # release's packages; <arch>/ (what routers update from) only ever
+      # gets the highest release, so re-running an older tag cannot move
+      # routers back.
       - name: Publish to the packages repository
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git fetch --depth 1 origin packages; then
-            git worktree add mirror FETCH_HEAD
-          else
-            git worktree add --detach mirror
-            git -C mirror checkout --orphan packages
-            git -C mirror rm -rfq .
-          fi
-          for d in "$tag" "$PKG_ARCH"; do
-            rm -rf "mirror/$d"
-            mkdir -p "mirror/$d"
-            cp dist/* "mirror/$d/"
-            git -C mirror add -A "$d"
-          done
-          git -C mirror diff --cached --quiet || git -C mirror commit -m "Packages for $tag ($PKG_ARCH)"
-          git -C mirror push origin HEAD:refs/heads/packages
+        if: env.IS_TAG == 'true'
+        env:
+          LATEST: ${{ steps.guards.outputs.latest }}
+        run: bash .github/scripts/publish-packages.sh "$GITHUB_REF_NAME" "$LATEST" "$PKG_ARCH" dist
