@@ -1,0 +1,18 @@
+diff --git a/gravity.sh b/gravity.sh
+--- a/gravity.sh
++++ b/gravity.sh
+@@ -1200,6 +1200,14 @@
+   esac
+ done
+ 
++# OpenWrt: while Pi-hole runs from the flash copy of the blocklists (its USB
++# drive is missing or read-only), updates are paused so they cannot fill the
++# flash. The service writes the reason to this file and removes it again.
++if [[ -s /tmp/pihole/gravity-paused ]]; then
++  echo -e "  ${CROSS} Blocklist update paused: $(< /tmp/pihole/gravity-paused)"
++  exit 1
++fi
++
+ # Check if DNS is available, no need to do any database manipulation if we're not able to download adlists
+ timeit gravity_CheckDNSResolutionAvailable
+ 

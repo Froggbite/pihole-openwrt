@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -85,6 +85,7 @@ define Package/pihole/install
 	$(INSTALL_BIN) ./files/dhcp-hosts $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/dns-failsafe $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/apply-settings $(1)/usr/libexec/pihole/
+	$(INSTALL_DATA) ./files/usb-lib.sh $(1)/usr/libexec/pihole/
 
 	$(INSTALL_DIR) $(1)/usr/share/pihole
 	echo "v$(PKG_VERSION)" > $(1)/usr/share/pihole/core.version

@@ -18,6 +18,9 @@ FAILSAFE_PORT=5354
 # Written by "/etc/init.d/pihole trace" (on flash, so it survives a restart)
 SECCOMP_TRACE=/etc/pihole/seccomp-trace.json
 
+# USB storage state (usb_state, $USB_DIR, ...)
+. "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
+
 ftl_get() {
 	"$PROG" --config -q "$1" 2>/dev/null
 }
@@ -47,11 +50,13 @@ jail_rw() {
 }
 
 start_service() {
-	local enabled query_db_days failsafe_active
+	local enabled query_db_days usb_history_days failsafe_active usb
+	local gravity=/etc/pihole/gravity.db database="$RAMDIR/pihole-FTL.db" gravity_tmp="$RAMDIR"
 
 	config_load pihole
 	config_get_bool enabled main enabled 1
 	config_get query_db_days main query_db_days 1
+	config_get usb_history_days main usb_history_days 30
 	config_get_bool failsafe_active main failsafe_active 0
 	if [ "$enabled" != 1 ]; then
 		# Switched off: dnsmasq answers DNS again (without blocking)
@@ -64,14 +69,37 @@ start_service() {
 	[ -e /run ] || ln -s /var/run /run
 	[ -f "$PIDFILE" ] || : > "$PIDFILE"
 
+	# USB storage: blocklists and history on the drive when it is usable;
+	# otherwise the flash copy of the blocklists, with updates paused so
+	# they cannot fill the flash, and history in RAM
+	usb="$(usb_state)"
+	rm -f "$USB_PAUSED" "$USB_ACTIVE"
+	case "$usb" in
+		ok)
+			gravity="$USB_DIR/gravity.db"
+			database="$USB_DIR/pihole-FTL.db"
+			gravity_tmp="$USB_DIR/tmp"
+			query_db_days="$usb_history_days"
+			mkdir -p "$gravity_tmp"
+			chown pihole:pihole "$USB_DIR" "$gravity_tmp"
+			: > "$USB_ACTIVE"
+			;;
+		missing|readonly)
+			[ "$usb" = missing ] && echo "the USB drive is missing; Pi-hole uses the flash copy of the blocklists until it is back" > "$USB_PAUSED"
+			[ "$usb" = readonly ] && echo "the USB drive turned read-only (disk errors); Pi-hole uses the flash copy of the blocklists. Check the drive, then plug it in again" > "$USB_PAUSED"
+			logger -t pihole "USB storage: $(cat "$USB_PAUSED")"
+			;;
+	esac
+
 	# Settings this package owns. Pi-hole's other settings are left to the
 	# dashboard and pihole.toml. The security options (firewall, encrypted
 	# upstream, DNSSEC, dashboard ports) are applied by apply-settings.
 	/usr/libexec/pihole/apply-settings
 	ftl_set webserver.paths.webroot /usr/share/pihole/www
 	ftl_set webserver.paths.webhome /admin/
-	ftl_set files.database "$RAMDIR/pihole-FTL.db"
-	ftl_set files.gravity_tmp "$RAMDIR"
+	ftl_set files.gravity "$gravity"
+	ftl_set files.database "$database"
+	ftl_set files.gravity_tmp "$gravity_tmp"
 	ftl_set database.maxDBdays "$query_db_days"
 
 	chown -R pihole:pihole /etc/pihole "$RAMDIR" "$LOGDIR"
@@ -119,11 +147,12 @@ start_service() {
 	jail_ro /etc/resolv.conf /tmp/resolv.conf /tmp/resolv.conf.d
 	jail_ro /tmp/hosts /tmp/dhcp.leases
 	jail_rw /etc/pihole "$RAMDIR" "$LOGDIR" "$PIDFILE" /dev/shm
+	[ "$usb" = ok ] && jail_rw "$USB_DIR"
 	procd_close_instance
 
 	# First start (or a failed first download): build the blocklist database
 	# once DNS is up.
-	if [ ! -s /etc/pihole/gravity.db ]; then
+	if [ ! -s "$gravity" ]; then
 		(sleep 20; /usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1) &
 	fi
 }

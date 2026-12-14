@@ -89,6 +89,27 @@ function result(res, okText) {
 	return !!(res && res.ok);
 }
 
+// "850 MB", "12.3 GB"
+function fmtSize(mb) {
+	mb = Number(mb) || 0;
+	return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
+}
+
+// A warning about the USB drive, or null when there is nothing to say
+function usbNotice(st) {
+	if (st.usb == 'missing')
+		return { cls: 'ph-warn', title: _('USB drive missing'),
+			text: _('Pi-hole uses the flash copy of its blocklists from before the drive was set up, and blocklist updates are paused. Plug the drive back in: Pi-hole switches back to it within a minute. To stop using it: Settings → USB storage.') };
+	if (st.usb == 'readonly')
+		return { cls: 'ph-bad', title: _('USB drive turned read-only'),
+			text: _('The drive reported errors, so Pi-hole switched to the flash copy of its blocklists and paused blocklist updates. Check or replace the drive (Settings → USB storage).') };
+	const total = Number(st.usb_total_mb) || 0, free = Number(st.usb_free_mb) || 0;
+	if (st.usb == 'ok' && total > 0 && (free < 200 || free / total < 0.1))
+		return { cls: 'ph-warn', title: _('USB drive almost full'),
+			text: _('Only %s free of %s. Lower the days of query history (Settings), or use fewer blocklists.').format(fmtSize(free), fmtSize(total)) };
+	return null;
+}
+
 function button(label, cls, handler) {
 	return E('button', { 'class': 'cbi-button ' + cls, 'click': handler }, label);
 }
@@ -159,7 +180,8 @@ return view.extend({
 			E('div', {}, [ this.bannerTitle, this.bannerText ]),
 			E('div', { 'class': 'ph-row' }, [ this.pauseBox, this.onButton, this.powerOnButton, this.recoverButton ])
 		]);
-		return this.banner;
+		this.usbNote = E('div', { 'class': 'ph-banner ph-hidden' }, [ E('h3'), E('p') ]);
+		return E([], [ this.banner, this.usbNote ]);
 	},
 
 	updatePauseInput() {
@@ -217,6 +239,14 @@ return view.extend({
 		show(this.onButton, control == 'on');
 		show(this.powerOnButton, control == 'power');
 		show(this.recoverButton, control == 'recover');
+
+		const note = usbNotice(st);
+		show(this.usbNote, !!note);
+		if (note) {
+			this.usbNote.className = 'ph-banner ' + note.cls;
+			this.usbNote.firstChild.textContent = note.title;
+			this.usbNote.lastChild.textContent = note.text;
+		}
 	},
 
 	/* ---- number cards ---- */
@@ -236,8 +266,10 @@ return view.extend({
 			card(up ? Number(st.percent_blocked || 0).toFixed(1) + ' %' : '–', _('Blocked today'),
 				up ? _('%s queries').format(fmtNumber(st.blocked)) : null),
 			card(st.domains != null ? fmtNumber(st.domains) : '–', _('Domains on blocklists')),
-			card(st.mem_total_kb ? _('%d MB').format(mb(st.mem_available_kb)) : '–', _('Free memory'),
-				st.mem_total_kb ? _('of %d MB').format(mb(st.mem_total_kb)) : null)
+			card(st.mem_total_kb ? _('%d MB').format(mb(st.mem_available_kb)) : '–', _('Free memory'), [
+				st.mem_total_kb ? _('of %d MB').format(mb(st.mem_total_kb)) : '',
+				st.usb_active && st.usb_total_mb ? E('div', _('USB drive: %s free').format(fmtSize(st.usb_free_mb))) : ''
+			])
 		]);
 	},
 
@@ -253,6 +285,7 @@ return view.extend({
 			_('An update is running.') + ' ',
 			E('a', { 'href': '#', 'click': ev => { ev.preventDefault(); this.showGravity(); } }, _('Show progress'))
 		]);
+		this.gravityPaused = E('span', { 'class': 'ph-muted' });
 
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', _('Domains and blocklists')),
@@ -263,7 +296,7 @@ return view.extend({
 			]),
 			E('p', { 'class': 'ph-muted' },
 				_('One exact domain, e.g. ads.example.com. Allowed domains are never blocked; manage both lists in the Pi-hole dashboard.')),
-			E('div', { 'class': 'ph-row', 'style': 'margin-top:1em' }, [ this.gravityButton, this.gravityRunning ]),
+			E('div', { 'class': 'ph-row', 'style': 'margin-top:1em' }, [ this.gravityButton, this.gravityRunning, this.gravityPaused ]),
 			E('p', { 'class': 'ph-muted' }, _('Blocklists also update automatically every Sunday night.'))
 		]);
 	},
@@ -553,7 +586,8 @@ return view.extend({
 		this.updateBanner();
 		dom.content(this.cardsNode, this.renderCards());
 		show(this.gravityRunning, !!this.st.gravity_running);
-		this.gravityButton.disabled = !!this.st.gravity_running || !this.st.running;
+		this.gravityButton.disabled = !!this.st.gravity_running || !this.st.running || !!this.st.gravity_paused;
+		this.gravityPaused.textContent = this.st.gravity_paused ? _('Updates are paused: %s').format(this.st.gravity_paused) : '';
 		this.updateService();
 		// Redraw only what depends on this status, so a chart being read stays put
 		const up = !!(this.st.enabled && this.st.running);

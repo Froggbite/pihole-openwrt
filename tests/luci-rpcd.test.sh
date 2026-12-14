@@ -7,6 +7,8 @@
 REPO="$1"
 PLUGIN="$REPO/luci/luci-app-pihole/root/usr/libexec/rpcd/luci.pihole"
 FAKE=/tmp/fakeapi
+# USB storage state comes from the pihole package's library
+export PIHOLE_USB_LIB="$REPO/net/pihole/files/usb-lib.sh"
 fails=0
 
 pass() { echo "  PASS $1"; }

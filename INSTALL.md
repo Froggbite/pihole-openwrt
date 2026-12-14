@@ -32,6 +32,10 @@ In the router's own web interface (LuCI), **Services → Pi-hole** shows the sta
 
 Blocking starts on its own once the blocklist has downloaded, about a minute after installing. Your devices need nothing set up, because the router already gives them its DNS. Devices pick up the change the next time they reconnect, or straight away if you toggle their Wi-Fi.
 
+### Optional: keep Pi-hole's data on a USB drive
+
+With a USB drive in the router's USB port, much larger blocklists fit and the query history is kept for 30 days, also across restarts. In LuCI, open **Services → Pi-hole → Settings**, click **Install USB support**, then **Erase and use for Pi-hole** next to the drive. The drive is erased, so use one without anything you need on it. If the drive is ever missing, Pi-hole carries on with the blocklists it had before.
+
 ---
 
 ## Update
@@ -42,7 +46,7 @@ Run the install command from step 2 again. Your settings are kept. By hand:
 apk update && apk upgrade pihole pihole-ftl pihole-web luci-app-pihole
 ```
 
-(Leave out `luci-app-pihole` if your router has no LuCI.)
+(Leave out `luci-app-pihole` if your router has no LuCI. Add `pihole-usb` if you use a USB drive for Pi-hole.)
 
 ## After a firmware upgrade
 

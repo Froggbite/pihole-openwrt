@@ -17,6 +17,9 @@ LOCK=$STATE.lock
 
 log() { logger -t pihole-failsafe "$*"; }
 
+# USB storage state (usb_state, usb_busy, $USB_ACTIVE)
+. "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
+
 opt() { uci -q get "pihole.main.$1"; }
 
 # FTL answers pi.hole itself, so an internet outage is not a failure
@@ -64,11 +67,9 @@ recover() {
 }
 
 [ "$(opt enabled)" = 0 ] && exit 0
-[ "$(opt failsafe)" = 0 ] && exit 0
-[ "$(opt takeover_done)" = 1 ] || exit 0
 
 # Give the services time to start after boot
-uptime_s=$(cut -d. -f1 /proc/uptime)
+uptime_s=$(cut -d. -f1 "${PIHOLE_UPTIME:-/proc/uptime}")
 [ "${uptime_s:-0}" -ge 120 ] || exit 0
 
 mkdir -p "$STATE"
@@ -76,6 +77,23 @@ mkdir -p "$STATE"
 find "$LOCK" -maxdepth 0 -mmin +5 -exec rmdir {} \; 2>/dev/null
 mkdir "$LOCK" 2>/dev/null || exit 0
 trap 'rmdir "$LOCK"' EXIT
+
+# USB storage: restart Pi-hole when its drive comes back (to use it again),
+# or when the drive it runs from disappears or turns read-only (to switch to
+# the flash copy instead of failing). Not while the USB tool moves data.
+if ! usb_busy; then
+	usb="$(usb_state)"
+	if [ -f "$USB_ACTIVE" ] && [ "$usb" != ok ]; then
+		log "The USB drive is $usb: Pi-hole switches to the flash copy of the blocklists (blocklist updates are paused)."
+		/etc/init.d/pihole restart
+	elif [ ! -f "$USB_ACTIVE" ] && [ "$usb" = ok ]; then
+		log "The USB drive is back: Pi-hole uses it again."
+		/etc/init.d/pihole restart
+	fi
+fi
+
+[ "$(opt failsafe)" = 0 ] && exit 0
+[ "$(opt takeover_done)" = 1 ] || exit 0
 
 if [ "$(opt failsafe_active)" = 1 ]; then
 	if dns_ok "$ALT_PORT"; then

@@ -15,6 +15,14 @@ VERSIONS=/etc/pihole/versions
 GRAVITY_LOG=/var/log/pihole/pihole_updateGravity.log
 GRAVITY_PID=/tmp/luci-pihole-gravity.pid
 HTTPS_PORT=8443
+USB_TOOL="${PIHOLE_USB_TOOL:-/usr/libexec/pihole/usb}"
+USB_JOB=/tmp/luci-pihole-usb.job
+USB_JOB_PID=/tmp/luci-pihole-usb.pid
+USB_JOB_RC=/tmp/luci-pihole-usb.rc
+USB_JOB_LOG=/tmp/luci-pihole-usb.log
+
+# USB storage state (usb_state, usb_space, $USB_PAUSED, ...)
+. "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
 
 NL="
 "
@@ -149,6 +157,14 @@ do_status() {
 	mem_avail="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
 	json_add_int mem_total_kb "${mem_total:-0}"
 	json_add_int mem_available_kb "${mem_avail:-0}"
+
+	# USB storage: off | ok | missing | readonly, and the drive's space
+	json_add_string usb "$(usb_state)"
+	json_add_boolean usb_active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
+	set -- $(usb_space)
+	json_add_int usb_total_mb "${1:-0}"
+	json_add_int usb_free_mb "${2:-0}"
+	[ -s "$USB_PAUSED" ] && json_add_string gravity_paused "$(cat "$USB_PAUSED")"
 
 	json_add_object versions
 	for key in CORE WEB FTL; do
@@ -311,6 +327,9 @@ do_gravity() {
 	if gravity_running; then
 		json_add_boolean ok 0
 		json_add_string error "A blocklist update is already running"
+	elif [ -s "$USB_PAUSED" ]; then
+		json_add_boolean ok 0
+		json_add_string error "Blocklist updates are paused: $(cat "$USB_PAUSED")"
 	else
 		mkdir -p "${GRAVITY_LOG%/*}"
 		(
@@ -381,9 +400,85 @@ do_power() {
 	json_dump
 }
 
+# --- USB storage (package pihole-usb) ---
+
+# The USB tool's job runs in the background, like a blocklist update
+usb_job_running() {
+	local pid
+	pid="$(cat "$USB_JOB_PID" 2>/dev/null)"
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+do_usb_status() {
+	local v
+	if [ -x "$USB_TOOL" ] && "$USB_TOOL" status > "$BODY" 2>/dev/null; then
+		json_load "$(cat "$BODY")"
+		json_add_boolean installed 1
+	else
+		# Without the tool: the state alone, so a missing drive still shows
+		json_init
+		json_add_string state "$(usb_state)"
+		json_add_boolean active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
+		json_add_boolean installed 0
+	fi
+	json_add_boolean job_running "$(usb_job_running && echo 1 || echo 0)"
+	json_add_string job "$(cat "$USB_JOB" 2>/dev/null)"
+	v="$(cat "$USB_JOB_RC" 2>/dev/null)"
+	[ -n "$v" ] && json_add_boolean job_ok "$([ "$v" = 0 ] && echo 1 || echo 0)"
+	json_add_array job_log
+	[ -f "$USB_JOB_LOG" ] && tail -n 30 "$USB_JOB_LOG" > "$BODY.log"
+	[ -f "$BODY.log" ] && while IFS= read -r v; do json_add_string "" "$v"; done < "$BODY.log"
+	json_close_array
+	json_dump
+}
+
+# {"action": "install" | "setup" | "release" | "eject", "device": "sda"}
+# setup = format the drive (erasing it), then move Pi-hole's data to it
+do_usb_run() {
+	local input action device
+	read -r input
+	action="$(jsonfilter -s "$input" -e '@.action' 2>/dev/null)"
+	device="$(jsonfilter -s "$input" -e '@.device' 2>/dev/null)"
+
+	json_init
+	case "$action" in
+		install) ;;
+		setup)
+			case "$device" in
+				sd[a-z]|sd[a-z][a-z]) ;;
+				*) json_add_boolean ok 0; json_add_string error "Not a USB drive name"; json_dump; return ;;
+			esac
+			;;
+		release|eject) ;;
+		*) json_add_boolean ok 0; json_add_string error "Unknown action"; json_dump; return ;;
+	esac
+	if [ "$action" != install ] && [ ! -x "$USB_TOOL" ]; then
+		json_add_boolean ok 0; json_add_string error "USB support is not installed"; json_dump; return
+	fi
+	if usb_job_running; then
+		json_add_boolean ok 0; json_add_string error "A USB storage change is already running"; json_dump; return
+	fi
+
+	echo "$action" > "$USB_JOB"
+	rm -f "$USB_JOB_RC"
+	(
+		case "$action" in
+			install) apk update && apk add pihole-usb ;;
+			setup) "$USB_TOOL" format "$device" && "$USB_TOOL" use "$device" ;;
+			release) "$USB_TOOL" release ;;
+			eject) "$USB_TOOL" release --eject ;;
+		esac
+		echo $? > "$USB_JOB_RC"
+		rm -f "$USB_JOB_PID"
+	) </dev/null > "$USB_JOB_LOG" 2>&1 &
+	echo $! > "$USB_JOB_PID"
+	json_add_boolean ok 1
+	json_dump
+}
+
 case "$1" in
 	list)
-		echo '{"status":{},"insights":{},"check":{"domain":"str"},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true}}'
+		echo '{"status":{},"insights":{},"check":{"domain":"str"},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true},"usb_status":{},"usb_run":{"action":"str","device":"str"}}'
 		;;
 	call)
 		case "$2" in
@@ -395,6 +490,8 @@ case "$1" in
 			gravity) do_gravity ;;
 			domain) do_domain ;;
 			power) do_power ;;
+			usb_status) do_usb_status ;;
+			usb_run) do_usb_run ;;
 			*) echo '{"error":"unknown method"}' ;;
 		esac
 		;;

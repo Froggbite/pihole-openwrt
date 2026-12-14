@@ -59,7 +59,7 @@ jobs:
 
     env:
       ARTIFACT: pihole-${{ matrix.arch }}
-      PACKAGES: pihole-ftl pihole-web pihole luci-app-pihole
+      PACKAGES: pihole-ftl pihole-web pihole pihole-usb luci-app-pihole
       PKG_ARCH: ${{ matrix.pkg_arch }}
       GH_TOKEN: ${{ github.token }}
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}

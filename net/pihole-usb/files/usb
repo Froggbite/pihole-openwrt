@@ -1,0 +1,273 @@
+#!/bin/sh
+# Pi-hole USB storage (package pihole-usb). Run as root.
+# SPDX-License-Identifier: EUPL-1.2
+#
+#   usb list               USB drives, as JSON
+#   usb status             state of USB storage and the USB drives, as JSON
+#   usb format sdX         erase the whole drive and format it as ext4 for Pi-hole
+#   usb use sdX            move blocklists and query history to the drive
+#   usb release [--eject]  move them back; --eject also unmounts the drive
+#
+# Progress goes to stdout and to the system log (logread -e pihole-usb).
+
+. "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
+. /usr/share/libubox/jshn.sh
+
+SYS_BLOCK="${PIHOLE_SYS_BLOCK:-/sys/block}"
+ETC="${PIHOLE_ETC:-/etc/pihole}"
+INIT="${PIHOLE_INIT:-/etc/init.d/pihole}"
+MEMINFO="${PIHOLE_MEMINFO:-/proc/meminfo}"
+# Flash left free after copying the blocklists back from the drive
+FLASH_SPARE_KB=2048
+
+say() { echo "$*"; logger -t pihole-usb "$*"; }
+die() { echo "Error: $*"; logger -t pihole-usb "Error: $*"; exit 1; }
+
+# Value of KEY in "block info" for /dev/$1 (e.g. blk sda TYPE)
+blk() {
+	block info 2>/dev/null | grep "^/dev/$1:" | sed -n "s/.* $2=\"\([^\"]*\)\".*/\1/p" | head -n 1
+}
+
+# A whole USB disk such as sda (not a partition, not a name with odd characters)
+is_usb_disk() {
+	case "$1" in
+		sd[a-z]|sd[a-z][a-z]) ;;
+		*) return 1 ;;
+	esac
+	[ -e "$SYS_BLOCK/$1/device" ] || return 1
+	case "$(readlink -f "$SYS_BLOCK/$1/device")" in
+		*/usb[0-9]*) return 0 ;;
+	esac
+	return 1
+}
+
+# Mount points of the disk $1 and its partitions
+mounts_of() {
+	awk -v d="/dev/$1" '$1 ~ "^" d "[0-9]*$" { print $2 }' "$USB_PROC_MOUNTS"
+}
+
+# The disk $1 holds Pi-hole's data and USB storage is switched on
+in_use() {
+	local uuid
+	uuid="$(uci -q get fstab.pihole_usb.uuid)"
+	[ "$(usb_state)" != off ] && [ -n "$uuid" ] && [ "$(blk "$1" UUID)" = "$uuid" ]
+}
+
+size_kb() { du -k "$1" 2>/dev/null | cut -f1; }
+
+# Pi-hole is stopped while data moves; restart it whatever happens
+STOPPED=
+cleanup() {
+	[ -n "$STOPPED" ] && "$INIT" start
+	rm -f "$USB_BUSY"
+}
+begin() {
+	usb_busy && die "Another USB storage change is running"
+	: > "$USB_BUSY"
+	trap cleanup EXIT
+	trap 'exit 1' INT TERM
+}
+stop_pihole() {
+	say "Stopping Pi-hole while its data moves..."
+	"$INIT" stop
+	STOPPED=1
+}
+start_pihole() {
+	STOPPED=
+	"$INIT" start
+}
+
+# Adds the array "drives" to the JSON being built
+add_drives() {
+	local d dev size fs label p uuid mine
+	mine="$(uci -q get fstab.pihole_usb.uuid)"
+	json_add_array drives
+	for d in "$SYS_BLOCK"/sd*; do
+		dev="${d##*/}"
+		is_usb_disk "$dev" || continue
+		size="$(cat "$d/size" 2>/dev/null)"
+		# File system of the whole disk, else of its first partition
+		fs="$(blk "$dev" TYPE)"
+		label="$(blk "$dev" LABEL)"
+		uuid="$(blk "$dev" UUID)"
+		if [ -z "$fs" ]; then
+			for p in "$d/$dev"[0-9]*; do
+				[ -e "$p" ] || continue
+				fs="$(blk "${p##*/}" TYPE)"
+				label="$(blk "${p##*/}" LABEL)"
+				[ -n "$fs" ] && break
+			done
+		fi
+		json_add_object
+		json_add_string device "$dev"
+		json_add_int size_mb "$(( ${size:-0} / 2048 ))"
+		json_add_string name "$(echo $(cat "$d/device/vendor" "$d/device/model" 2>/dev/null))"
+		json_add_string fs "$fs"
+		json_add_string label "$label"
+		json_add_boolean mounted "$([ -n "$(mounts_of "$dev")" ] && echo 1 || echo 0)"
+		json_add_boolean pihole "$([ -n "$mine" ] && [ "$uuid" = "$mine" ] && echo 1 || echo 0)"
+		json_close_object
+	done
+	json_close_array
+}
+
+cmd_list() {
+	json_init
+	add_drives
+	json_dump
+}
+
+cmd_status() {
+	local total=0 free=0
+	set -- $(usb_space)
+	[ -n "$1" ] && { total="$1"; free="$2"; }
+	json_init
+	json_add_string state "$(usb_state)"
+	json_add_boolean active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
+	json_add_boolean busy "$(usb_busy && echo 1 || echo 0)"
+	json_add_string device "$(awk -v m="$USB_MNT" '$2 == m { d = $1 } END { print d }' "$USB_PROC_MOUNTS")"
+	json_add_int total_mb "$total"
+	json_add_int free_mb "$free"
+	add_drives
+	json_dump
+}
+
+cmd_format() {
+	local dev="$1" m
+	is_usb_disk "$dev" || die "'$dev' is not a USB drive"
+	in_use "$dev" && die "This drive holds Pi-hole's data. Choose Stop using first."
+
+	say "Erasing /dev/$dev and formatting it as ext4 for Pi-hole..."
+	for m in $(mounts_of "$dev"); do
+		umount "$m" || die "Could not unmount $m; close whatever uses the drive"
+	done
+	# Clear the old partition table too, so the drive is one ext4 file system
+	dd if=/dev/zero of="/dev/$dev" bs=1024 count=1024 2>/dev/null
+	mkfs.ext4 -q -F -L pihole -m 1 "/dev/$dev" || die "Formatting /dev/$dev failed"
+	sync
+	say "Formatted /dev/$dev"
+}
+
+cmd_use() {
+	local dev="$1" uuid m
+	is_usb_disk "$dev" || die "'$dev' is not a USB drive"
+	[ "$(blk "$dev" TYPE)" = ext4 ] && [ "$(blk "$dev" LABEL)" = pihole ] ||
+		die "The drive is not formatted for Pi-hole; format it first"
+	uuid="$(blk "$dev" UUID)"
+	[ -n "$uuid" ] || die "The drive has no file system ID; format it again"
+	begin
+
+	say "Mounting /dev/$dev at $USB_MNT..."
+	uci -q delete fstab.pihole_usb
+	uci set fstab.pihole_usb=mount
+	uci set fstab.pihole_usb.uuid="$uuid"
+	uci set fstab.pihole_usb.target="$USB_MNT"
+	uci set fstab.pihole_usb.options=rw,noatime
+	uci set fstab.pihole_usb.enabled=1
+	uci commit fstab
+	if [ -z "$(usb_mount_opts)" ]; then
+		# Mounted elsewhere by the automounter: move it to $USB_MNT
+		for m in $(mounts_of "$dev"); do
+			umount "$m" || die "Could not unmount $m"
+		done
+		mkdir -p "$USB_MNT"
+		block mount >/dev/null 2>&1
+		[ -n "$(usb_mount_opts)" ] ||
+			mount -t ext4 -o rw,noatime "/dev/$dev" "$USB_MNT" ||
+			die "Could not mount /dev/$dev"
+	fi
+	case ",$(usb_mount_opts)," in
+		*,ro,*) die "The drive is mounted read-only; it may be damaged" ;;
+	esac
+	mkdir -p "$USB_DIR/tmp" || die "Could not write to the drive"
+
+	stop_pihole
+	if [ -f "$ETC/gravity.db" ]; then
+		say "Copying the blocklists ($(size_kb "$ETC/gravity.db") KB)..."
+		cp -p "$ETC/gravity.db" "$USB_DIR/gravity.db" || die "Copying the blocklists failed"
+	fi
+	for m in gravity_backups listsCache; do
+		[ -d "$ETC/$m" ] || continue
+		rm -rf "${USB_DIR:?}/$m"
+		cp -a "$ETC/$m" "$USB_DIR/" || die "Copying $m failed"
+	done
+	if [ -s "$PIHOLE_RAM/pihole-FTL.db" ]; then
+		say "Moving the query history to the drive..."
+		cp -p "$PIHOLE_RAM/pihole-FTL.db" "$USB_DIR/pihole-FTL.db" || die "Copying the query history failed"
+		rm -f "$PIHOLE_RAM/pihole-FTL.db"
+	fi
+	: > "$USB_MARK"
+	chown -R pihole:pihole "$USB_DIR"
+	uci set pihole.main.usb=1
+	uci commit pihole
+	start_pihole
+	say "Done: Pi-hole keeps its blocklists and query history on the USB drive."
+}
+
+cmd_release() {
+	local eject="$1" state size avail free
+	state="$(usb_state)"
+	begin
+
+	if [ "$state" != off ]; then
+		stop_pihole
+		uci set pihole.main.usb=0
+		uci commit pihole
+	fi
+
+	if [ "$state" = ok ] || [ "$state" = readonly ]; then
+		# Query history back to RAM, if it leaves enough memory free
+		if [ -s "$USB_DIR/pihole-FTL.db" ]; then
+			size="$(size_kb "$USB_DIR/pihole-FTL.db")"
+			avail="$(awk '/^MemAvailable:/ { print $2 }' "$MEMINFO")"
+			if [ "${size:-0}" -lt "$(( ${avail:-0} / 4 ))" ]; then
+				mkdir -p "$PIHOLE_RAM"
+				cp -p "$USB_DIR/pihole-FTL.db" "$PIHOLE_RAM/pihole-FTL.db" &&
+					say "Query history moved to RAM."
+			else
+				rm -f "$PIHOLE_RAM/pihole-FTL.db"
+				say "The query history ($((size / 1024)) MB) is too large for RAM: it stays on the drive, and Pi-hole starts a new one."
+			fi
+		fi
+		# Blocklists back to flash, if they fit with room to spare
+		if [ -s "$USB_DIR/gravity.db" ]; then
+			size="$(size_kb "$USB_DIR/gravity.db")"
+			free="$(df -Pk "$ETC" 2>/dev/null | awk 'NR == 2 { print $4 }')"
+			if [ "$(( ${free:-0} - FLASH_SPARE_KB ))" -gt "${size:-0}" ] &&
+				cp -p "$USB_DIR/gravity.db" "$ETC/gravity.db.new" &&
+				mv "$ETC/gravity.db.new" "$ETC/gravity.db"; then
+				say "Blocklists copied back to flash."
+			else
+				rm -f "$ETC/gravity.db.new"
+				say "The blocklists on the drive ($((size / 1024)) MB) do not fit on the flash: Pi-hole uses the flash copy from before the drive was used. Allow and block entries made since then are only on the drive."
+			fi
+		fi
+		chown pihole:pihole "$ETC"/gravity.db "$PIHOLE_RAM"/pihole-FTL.db 2>/dev/null
+	elif [ "$state" = missing ]; then
+		say "The drive is missing: Pi-hole uses the flash copy of the blocklists."
+	fi
+
+	[ "$state" != off ] && start_pihole
+
+	if [ "$eject" = --eject ]; then
+		uci -q set fstab.pihole_usb.enabled=0 && uci commit fstab
+		if [ -n "$(usb_mount_opts)" ]; then
+			sync
+			umount "$USB_MNT" || die "Could not unmount the drive; try again in a minute"
+		fi
+		say "You can unplug the USB drive now."
+	fi
+	say "Done: Pi-hole keeps its data on the router again."
+}
+
+case "$1" in
+	list) cmd_list ;;
+	status) cmd_status ;;
+	format) cmd_format "$2" ;;
+	use) cmd_use "$2" ;;
+	release) cmd_release "$2" ;;
+	*)
+		echo "Usage: $0 list | status | format sdX | use sdX | release [--eject]" >&2
+		exit 1
+		;;
+esac

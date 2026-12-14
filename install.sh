@@ -19,6 +19,9 @@ REPO_LIST=/etc/apk/repositories.d/pihole.list
 PACKAGES="pihole pihole-web pihole-ftl"
 # The LuCI page (Services → Pi-hole), when the router has LuCI
 [ -d /www/luci-static ] && PACKAGES="$PACKAGES luci-app-pihole"
+# USB storage, when it was set up (also after a firmware upgrade, which keeps
+# /etc/config/pihole and /etc/config/fstab but removes the packages)
+[ "$(uci -q get pihole.main.usb 2>/dev/null)" = 1 ] && PACKAGES="$PACKAGES pihole-usb"
 
 action=install
 for arg in "$@"; do
@@ -155,7 +158,7 @@ do_uninstall() {
 	step "Removing Pi-hole"
 	# Only what is installed: apk refuses to remove unknown packages
 	del=""
-	for p in luci-app-pihole pihole pihole-web pihole-ftl; do
+	for p in luci-app-pihole pihole-usb pihole pihole-web pihole-ftl; do
 		apk list --installed 2>/dev/null | grep -q "^$p-[0-9]" && del="$del $p"
 	done
 	apk del $del || die "apk could not remove the packages."

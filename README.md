@@ -16,7 +16,7 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 
 - **DNS and DHCP:** Pi-hole answers DNS on port 53. dnsmasq keeps doing DHCP with its DNS turned off (`port=0`), and tells clients that the router is their DNS server (DHCP option `6,0.0.0.0`). A DHCP hotplug hook writes client hostnames to `/tmp/hosts/pihole-dhcp`, so names like `laptop.lan` still resolve. IPv6 devices are named too: odhcpd writes DHCPv6 lease names to `/tmp/hosts/odhcpd.hosts.<interface>`, and Pi-hole gives addresses a device made up itself (SLAAC, privacy addresses) the name of its IPv4 lease, matched by MAC address through the neighbour table (`resolver.networkNames`). Confirmed on the EA6350 v4: a PC's two self-made IPv6 addresses carried its IPv4 hostname.
 - **Dashboard:** `https://<router>:8443/admin/` (self-signed certificate; the browser warns once). `http://<router>:8080/admin/` redirects there. It answers only on the LAN address and localhost. LuCI keeps ports 80 and 443.
-- **Storage:** settings (`pihole.toml`) and blocklists (`gravity.db`) live in `/etc/pihole` on flash. Query history (`/tmp/pihole/pihole-FTL.db`, 1 day by default) and logs are in RAM, which spares the flash and is cleared on reboot. Writing queries to `pihole.log` is off by default, because that file is never rotated here; the dashboard's query log reads FTL's database instead.
+- **Storage:** settings (`pihole.toml`) and blocklists (`gravity.db`) live in `/etc/pihole` on flash. Query history (`/tmp/pihole/pihole-FTL.db`, 1 day by default) and logs are in RAM, which spares the flash and is cleared on reboot. Writing queries to `pihole.log` is off by default, because that file is never rotated here; the dashboard's query log reads FTL's database instead. With a USB drive, the blocklists and history move to the drive instead (see USB storage below).
 - **Privileges:** procd runs FTL as the `pihole` user inside a ujail. It gets only two Linux capabilities: binding to low ports and setting its own priority. The jail sees only the folders FTL and the blocklist updater need, read-only, and can write only to `/etc/pihole`, `/tmp/pihole`, `/var/log/pihole`, the PID file and `/dev/shm`.
 - **Blocklists:** StevenBlack's unified list (~150k domains), updated weekly by cron (Sunday 01:59). Very large lists can exhaust the router's 128 MB of RAM.
 - **Upstream DNS:** Quad9 and Cloudflare over DNS over HTTPS, through `https-dns-proxy` on `127.0.0.1#5053` and `#5054`. DNSSEC is checked. Upstream servers you set in the dashboard (Settings → DNS) are never changed by the package.
@@ -57,6 +57,7 @@ To install by hand instead, add the repository and key yourself (see `add_reposi
 If the router has LuCI, the installer adds `luci-app-pihole`: **Services → Pi-hole** in the router's web interface, with two pages.
 
 - **Overview:** a coloured banner says what Pi-hole is doing (blocking on, paused with a countdown, off, or not answering) and offers the control that fits: pause blocking (30 s, 5 min, 15 min, 1 h, a number of minutes you choose, or until turned back on), turn it back on, turn Pi-hole on, or restart it. Cards show today's queries, the share blocked, the domains on the blocklists and free memory. Allow and Block first look the domain up and show what they found: whether it exists on the internet (asked past Pi-hole, so a blocked name still shows), which blocklists or own-list entries hold it, and whether Pi-hole blocks it today. Then they confirm, or explain why the change would do nothing (e.g. a domain on the allowlist cannot be blocked: the allowlist always wins). **Update blocklists now** shows its progress in a pop-up. A **Today** panel has four views: **Activity** (queries and blocked queries per 10 minutes over 24 hours, with a query scale and hour marks; pointing at a bar shows its blocked, cached and internet counts, and unusual 10-minute slots, with more than 3× the usual traffic or a much higher blocked share, are marked and listed with the reason), **Recently blocked** (the last 10, each with Allow), **Devices** (queries, blocked and share blocked per device) and **How DNS was answered** (blocked, from the router's memory, or asked on the internet, with each internet server's average answer time, rated fast, normal or slow). It also opens the Pi-hole dashboard, and restarts or turns off Pi-hole. Restart and Turn off ask first, because DNS pauses for a few seconds.
+- **USB storage:** set up a USB drive for the blocklists and query history, see USB storage below.
 - **Settings:** the options below, grouped as Pi-hole and failsafe, Privacy and security, Dashboard access, and History and updates.
 
 The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.pihole`) that logs in to Pi-hole's API on the router with Pi-hole's own CLI password; that password never reaches the browser.
@@ -69,7 +70,9 @@ The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.
 |---|---|---|
 | `enabled` | `1` | Pi-hole on. Off (`0`): the router's dnsmasq answers DNS, without blocking |
 | `web_port` | `8080` | Dashboard port |
-| `query_db_days` | `1` | Days of query history kept (in RAM) |
+| `query_db_days` | `1` | Days of query history kept in RAM (without a USB drive) |
+| `usb` | `0` | Blocklists and query history on a USB drive (set up in LuCI; package `pihole-usb`) |
+| `usb_history_days` | `30` | Days of query history kept on the USB drive |
 | `dnsmasq_takeover` | `1` | Move DNS from dnsmasq to Pi-hole at install |
 | `failsafe` | `1` | Let dnsmasq answer DNS while Pi-hole is down |
 | `force_dns` | `1` | Redirect LAN DNS to Pi-hole, block DNS over TLS and DNS-over-HTTPS servers |
@@ -80,6 +83,22 @@ The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.
 | `update_notice` | `1` | Daily check for newer packaged Pi-hole versions |
 
 Everything else is set in the dashboard or with `pihole-FTL --config`.
+
+### USB storage
+
+The router's flash has room for blocklists of about 150k domains, and the query history lives in RAM for a day. A USB drive removes both limits. In LuCI, **Services → Pi-hole → Settings → USB storage**:
+
+1. **Install USB support:** the `pihole-usb` package, with the USB storage and ext4 drivers and the formatting tool (about 1.5 MB of flash).
+2. **Erase and use for Pi-hole:** the drive is erased and formatted as ext4 (whole drive, label `pihole`), mounted at `/mnt/pihole`, and Pi-hole's blocklists (`gravity.db`, its backups and the list cache) and query history move to `/mnt/pihole/pihole`. History is kept for 30 days (`usb_history_days`). Drives holding other data are never reused: choose a drive you can erase.
+
+What happens when:
+
+- **The drive is missing or fails** (unplugged, not detected at boot, or turned read-only after disk errors): Pi-hole starts with the copy of the blocklists on the flash, from before the drive was set up, and keeps history in RAM. Blocklist updates are paused, so large lists cannot fill the flash. The Overview page says so. Allow and block entries made while on the drive are not in that copy.
+- **The drive comes back:** within a minute, Pi-hole switches back to it (the DNS failsafe service checks every minute).
+- **Stop using:** the blocklists are copied back to the flash if they fit with 2 MB to spare (otherwise the older flash copy stays), and the history moves to RAM if it uses less than a quarter of the free memory. **Stop using and eject** also unmounts the drive, so it can be unplugged safely.
+- **Firmware upgrades:** `/etc/config/pihole` and `/etc/config/fstab` are kept, and the installer reinstalls `pihole-usb` when USB storage was in use, so Pi-hole is back on the drive after reinstalling.
+
+Without LuCI: `/usr/libexec/pihole/usb list | status | format sdX | use sdX | release [--eject]`.
 
 ## Uninstall
 
