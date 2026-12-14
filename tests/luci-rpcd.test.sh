@@ -52,7 +52,7 @@ fi
 [ -f $FAKE/valid_sid ] && [ "$hdr" = "X-FTL-SID: $(cat $FAKE/valid_sid)" ] ||
 	reply 401 '{"error":{"key":"unauthorized"}}'
 case "$method $path" in
-	"GET /stats/summary") reply 200 '{"queries":{"total":1234,"blocked":56,"percent_blocked":4.538},"gravity":{"domains_being_blocked":94351}}' ;;
+	"GET /stats/summary") reply 200 '{"queries":{"total":1234,"blocked":56,"cached":10,"forwarded":25,"percent_blocked":4.538},"gravity":{"domains_being_blocked":94351}}' ;;
 	"GET /dns/blocking") reply 200 '{"blocking":"disabled","timer":42.7}' ;;
 	"POST /dns/blocking") echo "$data" >> $FAKE/blocking.log; reply 200 '{"blocking":"disabled","timer":300}' ;;
 	"GET /history") reply 200 '{"history":[{"timestamp":1700000000,"total":40,"cached":10,"blocked":5,"forwarded":25}]}' ;;
