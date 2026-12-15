@@ -223,6 +223,24 @@ check "dnsmasq answers" resolves localhost
 wait_for 480 "recovery: pihole-FTL answers DNS on port 53 again" ftl_on_53
 check "and blocks" blocked "$TEST_DOMAIN"
 
+step "USB storage: force_dns changes the blocklists in use"
+# A RAM disk stands in for the drive, set up as the USB tool would
+DRIVE=/mnt/pihole/pihole
+doh_list() { pihole-FTL sqlite3 "$1/gravity.db" "SELECT enabled FROM adlist WHERE address LIKE '%/doh.txt'"; }
+check "a public encrypted DNS server is blocked" blocked dns.google
+mkdir -p /mnt/pihole; mount -t tmpfs tmpfs /mnt/pihole; mkdir "$DRIVE"; touch "$DRIVE/.pihole-usb"
+cp -p /etc/pihole/gravity.db "$DRIVE/"; rm -f /var/log/pihole/pihole_updateGravity.log
+uci set pihole.main.usb=1; uci set pihole.main.force_dns=0; uci commit pihole
+/etc/init.d/pihole restart
+check "switched off on the drive, not on flash" sh -c "[ '$(doh_list "$DRIVE") $(doh_list /etc/pihole)' = '0 1' ]"
+wait_for 60 "that server is no longer blocked" sh -c '! nslookup dns.google 127.0.0.1 | grep -q "Address: 0\.0\.0\.0" && nslookup dns.google 127.0.0.1 | grep -q "Address: 8\."'
+wait_for 180 "the blocklists on the drive are rebuilt" blocklist_ready
+check "and block" blocked doubleclick.net
+uci -q delete pihole.main.usb; uci set pihole.main.force_dns=1; uci commit pihole
+/etc/init.d/pihole restart
+wait_for 60 "back on flash, the server is blocked again" blocked dns.google
+umount -l /mnt/pihole
+
 step "An empty blocklist database is built again"
 rm -f /var/log/pihole/pihole_updateGravity.log
 : > /etc/pihole/gravity.db

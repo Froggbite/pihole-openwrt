@@ -271,6 +271,28 @@ expect "service, drive missing: paused"    "$(grep -c 'missing' /tmp/pihole/grav
 expect "service, drive missing: not active" "$([ -e /tmp/pihole/usb-active ] && echo yes || echo no)" no
 rm -f /etc/pihole/gravity.db.keep
 
+# force_dns switches a blocklist: in the copy that is in use. The real
+# apply-settings, with an FTL that notes which database it is asked to change
+cat > "$F/bin/ftl" <<'EOS'
+#!/bin/sh
+[ "$1" = sqlite3 ] || exit 0
+case "$3" in SELECT*) echo 1 ;; UPDATE*) echo "$2" >> /tmp/usbtest/changed ;; esac
+EOS
+chmod +x "$F/bin/ftl"
+mkdir -p /usr/libexec/pihole; cp "$REPO/net/pihole/files/apply-settings" /usr/libexec/pihole/
+force_dns_off() { # the databases changed by a start with force_dns off
+	rm -f "$F/changed"
+	uci set pihole.main.force_dns=0; uci commit pihole
+	PIHOLE_FTL="$F/bin/ftl" start_with
+	cat "$F/changed" 2>/dev/null
+}
+expect "force_dns, drive missing: flash copy" "$(force_dns_off)" "/etc/pihole/gravity.db"
+echo "/dev/sda $MNT ext4 rw,noatime 0 0" >> "$F/mounts"
+expect "force_dns, USB: the drive's copy"  "$(force_dns_off)" "$MNT/pihole/gravity.db"
+grep -v " $MNT " "$F/mounts" > "$F/m"; mv "$F/m" "$F/mounts"
+uci -q delete pihole.main.force_dns; uci commit pihole; start_with
+rm -f /usr/libexec/pihole/apply-settings
+
 # --- LuCI methods -------------------------------------------------------------
 # The service wrote its files to /tmp/pihole
 unset PIHOLE_RAM
