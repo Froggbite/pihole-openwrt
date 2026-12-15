@@ -81,6 +81,9 @@ if [ "$PREVIOUS" = 1 ]; then
 	check "installer" $INSTALL
 	running_checks
 	make_state
+	# An edit made on the router to Pi-hole's init script must not keep
+	# the old script through the upgrade (apk would leave .apk-new)
+	echo '# edited on the router' >> /etc/init.d/pihole
 fi
 
 step "Install this build"
@@ -99,6 +102,8 @@ if [ "$PREVIOUS" = 1 ]; then
 	check "$TEST_DOMAIN still blocked" blocked "$TEST_DOMAIN"
 	check "device group still saved" sh -c '[ "$(uci -q get pihole.ci.name)" = CI ]'
 	check "device group still in Pi-hole" group_in_pihole
+	check "edited init script replaced" sh -c '[ ! -e /etc/init.d/pihole.apk-new ] && ! grep -q "edited on the router" /etc/init.d/pihole'
+	check "edited copy kept as .local-edit" grep -q "edited on the router" /etc/init.d/pihole.local-edit
 else
 	make_state
 fi

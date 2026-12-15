@@ -114,6 +114,21 @@ define Package/pihole/postinst
 #!/bin/sh
 [ -n "$${IPKG_INSTROOT}" ] && exit 0
 
+# apk keeps any changed file under /etc and puts the new one next to it as
+# .apk-new. Pi-hole's own scripts there must match the rest of the package
+# (an old init script once kept a router on a long-gone version), so the
+# new one goes in and an edited copy is kept as .local-edit. Settings in
+# /etc/config/pihole are not touched.
+for new in /etc/init.d/pihole.apk-new /etc/init.d/pihole-failsafe.apk-new \
+	/etc/capabilities/pihole-ftl.json.apk-new \
+	$$(find /etc/.pihole /etc/hotplug.d -name '*pihole*.apk-new' -o -path '/etc/.pihole/*.apk-new' 2>/dev/null); do
+	[ -f "$$new" ] || continue
+	cur="$${new%.apk-new}"
+	[ -f "$$cur" ] && mv -f "$$cur" "$$cur.local-edit"
+	mv -f "$$new" "$$cur"
+	echo "Replaced $$cur, which had been edited on this router (your copy: $$cur.local-edit)"
+done
+
 # Weekly blocklist update (busybox crond: Sunday 01:59)
 touch /etc/crontabs/root
 grep -q '# pihole-gravity' /etc/crontabs/root ||
