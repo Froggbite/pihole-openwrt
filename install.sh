@@ -7,6 +7,8 @@
 #   update      same as install; upgrades an existing Pi-hole
 #   uninstall   remove Pi-hole and give DNS back to dnsmasq
 #   -y          do not ask for confirmation
+#   --low-memory  install on a router with less than 128 MB RAM without
+#               asking; together with -y, or it stops there
 #   --lan NAME  the main network, when the router has several and the
 #               installer cannot tell which one it is
 #
@@ -37,15 +39,16 @@ PACKAGES="pihole pihole-web pihole-ftl"
 # /etc/config/pihole and /etc/config/fstab but removes the packages)
 [ "$(uci -q get pihole.main.usb 2>/dev/null)" = 1 ] && PACKAGES="$PACKAGES pihole-usb"
 
-action=install LAN=""
+action=install LAN="" LOW_MEMORY=""
 while [ $# -gt 0 ]; do
 	arg="$1"; shift
 	case "$arg" in
 		install|update) action=install ;;
 		uninstall|remove) action=uninstall ;;
 		-y|--yes) YES=1 ;;
+		--low-memory) LOW_MEMORY=1 ;;
 		--lan) LAN="$1"; [ $# -gt 0 ] && shift ;;
-		*) echo "Unknown option: $arg (use install, update, uninstall, -y, --lan NAME)" >&2; exit 1 ;;
+		*) echo "Unknown option: $arg (use install, update, uninstall, -y, --low-memory, --lan NAME)" >&2; exit 1 ;;
 	esac
 done
 
@@ -134,7 +137,7 @@ check_system() {
 	else
 		profile="$(hw_profile $((${free_mb:-999} - PACKAGES_MB)))"
 		ok "$(hw_ram_mb) MB RAM, ${free_mb:-?} MB free flash: $profile profile"
-		[ "$profile" = full ] || warn "Small profile: a shorter blocklist and less query history, to fit this router."
+		[ "$profile" = full ] || warn "Small profile: a shorter blocklist, to fit this router."
 	fi
 
 	find_lan
@@ -147,6 +150,17 @@ check_system() {
 			warn "LuCI → Services → Pi-hole → Settings. Nothing on it is touched now."
 		done
 	fi
+}
+
+# Below 128 MB RAM Pi-hole is only installed when that is chosen on purpose
+check_memory() {
+	low="$(hw_low_memory)"
+	[ -n "$low" ] && ! installed || return 0
+	warn "Very little memory: $low."
+	[ -z "$LOW_MEMORY" ] || return 0
+	[ -z "$YES" ] && [ -r /dev/tty ] ||
+		die "Nothing was changed. To install anyway, add --low-memory"
+	confirm "Try it anyway?" || die "Cancelled, nothing was changed."
 }
 
 # --- Package repository --------------------------------------------------------
@@ -176,6 +190,7 @@ add_repository() {
 # --- Install / update --------------------------------------------------------
 do_install() {
 	check_system
+	check_memory
 	add_repository
 
 	if installed; then

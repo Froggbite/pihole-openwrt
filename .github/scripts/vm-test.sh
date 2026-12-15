@@ -32,7 +32,7 @@ truncate -s 128M "$W/img"; e2fsck -fy "$W/img" >/dev/null; resize2fs "$W/img" >/
 qemu-system-mipsel -M malta -m "$RAM" -display none -serial "file:$W/console" -no-reboot \
 	-kernel "$KERNEL" -append "root=/dev/sda rootfstype=ext4 rootwait console=ttyS0" \
 	-drive "file=$W/img,format=raw,if=ide" -daemonize -pidfile "$W/pid" \
-	-netdev "user,id=lan,net=192.168.1.0/24,dhcpstart=192.168.1.50,restrict=on,hostfwd=tcp:127.0.0.1:$PORT-192.168.1.1:22,hostfwd=udp:127.0.0.1:$DNSPORT-192.168.1.1:53" -device pcnet,netdev=lan \
+	-netdev "user,id=lan,net=192.168.1.0/24,dhcpstart=192.168.1.50,hostfwd=tcp:127.0.0.1:$PORT-192.168.1.1:22,hostfwd=udp:127.0.0.1:$DNSPORT-192.168.1.1:53" -device pcnet,netdev=lan \
 	-netdev user,id=wan -device pcnet,netdev=wan || exit 1
 for _ in $(seq 60); do vm true 2>/dev/null && break; sleep 5; done
 vm true || { echo "::error::The virtual machine did not start"; tail -n 60 "$W/console"; exit 1; }
@@ -58,15 +58,23 @@ X
 report() { vm "awk -v n='$1' 'NR == 1 { m = \$1 } { if (\$1 < m) m = \$1; if (\$2 > f) f = \$2; if (\$3 > t) t = \$3 } END { printf \"  %-28s lowest free %d MB, FTL up to %d MB, /tmp up to %d MB\n\", n, m / 1024, f / 1024, t / 1024 }' /tmp/samples; : > /tmp/samples"; }
 
 sleep 30; report "OpenWrt alone"
-vm "PIHOLE_INDEX=/root/repo/packages.adb PIHOLE_KEY=/root/src/keys/pihole-openwrt.pem PIHOLE_HW_LIB=/root/src/net/pihole/files/hw-lib.sh PIHOLE_APK_FLAGS='$flags' sh /root/src/install.sh -y" > "$W/out" 2>&1
-rc=$?
-grep -vE '^\([0-9/ ]+\)' "$W/out" | tail -n 45
-
-if [ "$EXPECT" = refused ]; then
+run_installer() { # OPTIONS
+	vm "PIHOLE_INDEX=/root/repo/packages.adb PIHOLE_KEY=/root/src/keys/pihole-openwrt.pem PIHOLE_HW_LIB=/root/src/net/pihole/files/hw-lib.sh PIHOLE_APK_FLAGS='$flags' sh /root/src/install.sh $*" > "$W/out" 2>&1
+	rc=$?
+	grep -vE '^\([0-9/ ]+\)' "$W/out" | tail -n 45
+}
+expect_stop() { # MESSAGE
 	expect "the installer stops" "$rc" 1
-	expect "and says why" "$(grep -c 'needs a router with' "$W/out")" 1
+	expect "and says why" "$(grep -c -- "$1" "$W/out")" 1
 	expect "nothing changed" "$(vm 'ls /etc/config/pihole /etc/apk/repositories.d/pihole.list 2>/dev/null; uci -q get dhcp.@dnsmasq[0].port')" ""
+}
+
+run_installer -y
+if [ "$EXPECT" = refused ]; then
+	expect_stop 'needs a router with'
 else
+	# Little memory: only when that was chosen on purpose
+	[ "$EXPECT" = full ] || { expect_stop 'add --low-memory'; run_installer -y --low-memory; }
 	expect "installer" "$rc" 0
 	[ "$rc" = 0 ] || exit 1
 	expect "profile" "$(vm 'uci -q get pihole.main.profile')" "$EXPECT"
@@ -77,9 +85,13 @@ else
 	vm 'pihole -g' > "$W/gravity" 2>&1; expect "blocklist update" "$?" 0
 	grep -iE 'domains|error|fail' "$W/gravity" | tail -n 5
 	report "blocklist update"
-	# A busy network: 3000 lookups of different names, from another device
-	seq 3000 | sed "s|.*|host&.example.com|" | xargs -P 10 -n 50 dig @127.0.0.1 -p "$DNSPORT" +tries=2 +time=5 +short >/dev/null 2>&1; sleep 65
-	report "3000 lookups"
+	# A busy network: 900 lookups of different names from another device (Pi-hole
+	# refuses more than 1000 a minute from one). Counted, so that a load that
+	# never arrived does not look like a pass
+	seq 900 | sed "s|.*|host&.example.com|" | timeout 300 xargs -P 10 -n 30 dig @127.0.0.1 -p "$DNSPORT" +tries=1 +time=3 +noall +comments > "$W/dig" 2>/dev/null; sleep 65
+	answered="$(grep -c 'status: ' "$W/dig")"
+	report "$answered of 900 lookups"
+	expect "most lookups answered" "$([ "$answered" -ge 450 ] && echo yes)" yes
 	expect "Pi-hole still answers" "$(vm 'nslookup pi.hole 127.0.0.1 >/dev/null && echo yes')" yes
 	expect "never killed for lack of memory" "$(vm 'dmesg | grep -ciE "out of memory|oom-kill"')" 0
 	vm "dmesg | grep -A45 invoked.oom-killer | head -n 60"

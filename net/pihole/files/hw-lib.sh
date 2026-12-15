@@ -67,6 +67,16 @@ hw_unsupported() {
 		echo "this firmware cannot isolate Pi-hole from the rest of the router (no kernel namespaces)"
 }
 
+# Why Pi-hole may run out of memory here; empty when there is enough. Measured
+# on a bare, emulated 64 MB router: 3 to 6 MB left during the install and
+# blocklist updates, before Wi-Fi and other packages take theirs.
+hw_low_memory() {
+	local ram
+	ram="$(hw_ram_mb)"
+	[ "${ram:-0}" -ge "$HW_FULL_RAM" ] ||
+		echo "only ${ram:-0} MB RAM: Pi-hole may run out of memory, most likely during blocklist updates. DNS then works without blocking until it is back"
+}
+
 # full | small. hw_profile [FREE_MB]: free flash once the packages are
 # installed. Not counted when there is a blocklist already: it is what uses
 # the flash, and it fits.

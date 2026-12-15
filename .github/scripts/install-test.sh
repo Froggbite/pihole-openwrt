@@ -58,6 +58,11 @@ config interface 'wan'
 	list dns '1.1.1.1'
 EON
 
+# The container shares the kernel's log with this machine. When the log service
+# here takes a message first, OpenWrt's logd waits for it forever, and so does
+# everything that logs: the test hangs. A router has only the one reader
+[ "${CI:-}" != true ] || sudo systemctl stop syslog.socket rsyslog
+
 docker network create --subnet "$SUBNET.0/24" --gateway "$SUBNET.1" "$NETNAME" >/dev/null || exit 1
 docker create --name "$NAME" --privileged --tmpfs /tmp:exec,mode=1777 \
 	--network "$NETNAME" --ip "$SUBNET.2" \

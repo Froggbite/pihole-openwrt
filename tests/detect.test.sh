@@ -63,6 +63,8 @@ for t in "250 full" "121 full" "100 full" "99 small" "57 small" "48 small"; do
 	expect "$1 MB RAM" "$(lib hw_profile) $(lib hw_unsupported)" "$2 "
 done
 ram 29; expect "32 MB router is refused" "$(lib hw_unsupported)" "only 29 MB RAM; Pi-hole needs a router with 64 MB or more"
+ram 51; expect "64 MB: memory is tight" "$(lib hw_low_memory | grep -c '51 MB RAM')" 1
+ram 115; expect "128 MB: it is not" "$(lib hw_low_memory)" ""
 ram 121; flash 4; expect "little flash: small" "$(lib hw_profile)" small
 mkdir -p "$F/root/etc/pihole"; echo x > "$F/root/etc/pihole/gravity.db"
 expect "little flash left by an existing blocklist: full" "$(lib hw_profile)" full

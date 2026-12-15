@@ -23,6 +23,33 @@ SECCOMP_TRACE=/etc/pihole/seccomp-trace.json
 SECCOMP_FILTER="/usr/share/pihole/seccomp/$(head -n 1 /etc/apk/arch 2>/dev/null).json"
 SECCOMP_LIB=/lib/libpreload-seccomp.so
 
+# Work that goes on after this script ends must not keep the service's lock
+# (OpenWrt holds it open as file 1000, which child processes inherit): every
+# restart, also the failsafe's, would wait until the work is done
+in_background() {
+	( "$@" ) 1000>&- </dev/null >/dev/null 2>&1 &
+}
+
+# One at a time: a second start during the first download does not need its own
+first_download() {
+	exec 9>/var/lock/pihole-first-download.lock
+	flock -n 9 || return 0
+	sleep 20
+	/usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1
+}
+
+# Once, however often the package's setup asks for a start
+start_after_apk() {
+	exec 9>/var/lock/pihole-after-apk.lock
+	flock -n 9 || return 0
+	for _ in $(seq 300); do
+		pgrep -x apk >/dev/null || break
+		sleep 2
+	done
+	exec 9>&-
+	/etc/init.d/pihole restart
+}
+
 # USB storage state (usb_state, $USB_DIR, ...)
 . "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
 # The router's networks (hw_main_network)
@@ -79,6 +106,14 @@ start_service() {
 	# cannot share the port
 	/usr/libexec/pihole/dns-owner take
 	[ $? = 3 ] && return 0
+
+	# With little memory, apk and Pi-hole's first start do not fit together:
+	# apk was killed halfway through the install
+	if [ -n "$(hw_low_memory)" ] && pgrep -x apk >/dev/null; then
+		logger -t pihole "Little memory: Pi-hole starts when apk is done"
+		in_background start_after_apk
+		return 0
+	fi
 
 	# Files FTL owns: config on flash, history, logs and temp files in RAM
 	mkdir -p /etc/pihole "$RAMDIR" "$LOGDIR" /tmp/hosts
@@ -197,12 +232,12 @@ start_service() {
 
 	# Device groups (LuCI: Services, Pi-hole, Groups), applied once the API
 	# answers, so changes made to them in the dashboard are undone
-	( /usr/libexec/pihole/groups apply --wait >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+	in_background /usr/libexec/pihole/groups apply --wait
 
 	# First start (or a failed first download): build the blocklist database
 	# once DNS is up.
 	if [ ! -s "$gravity" ]; then
-		(sleep 20; /usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1) &
+		in_background first_download
 	fi
 }
 

@@ -107,7 +107,8 @@ doh_list() {
 		return 0
 	fi
 	# Rebuild the blocklist once FTL is up
-	(sleep 30; /usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1) &
+	# (1000: do not keep the service lock, see pihole.init)
+	(sleep 30; /usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1) 1000>&- &
 }
 
 # --- encrypted_dns: upstream queries over HTTPS --------------------------------
