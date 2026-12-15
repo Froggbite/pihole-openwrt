@@ -154,7 +154,7 @@ grep -q '# pihole-updatecheck' /etc/crontabs/root ||
 # Reinstalled after a firmware upgrade: drop the login reminder
 rm -f /etc/profile.d/pihole-reinstall.sh
 
-lan="$$(uci -q get network.lan.ipaddr | cut -d/ -f1)"
+lan="$$(. /usr/libexec/pihole/hw-lib.sh; hw_net_ip "$$(hw_main_network)")"
 if [ "$$(uci -q get pihole.main.web_https)" = 0 ]; then
 	port="$$(uci -q get pihole.main.web_port)"
 	echo "Pi-hole dashboard: http://$$lan:$${port:-8080}/admin/"

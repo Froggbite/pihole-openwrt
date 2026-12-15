@@ -370,6 +370,7 @@ jobs:
   # Virtual machines with as little memory as small routers have
   memory-test:
     name: Memory test (${{ matrix.ram }} MB)
+    timeout-minutes: 90
     needs: [plan, assemble]
     if: ${{ !cancelled() && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
     runs-on: ubuntu-latest
