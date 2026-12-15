@@ -105,7 +105,11 @@ running_checks() {
 	check "FTL runs as the pihole user" runs_as_pihole
 	wait_for 60 "dashboard answers on 8443" dashboard
 }
+# The first download starts 20 s after Pi-hole; opening the database before
+# that (as cli_deny does) would leave an empty one
+blocklist_ready() { grep -q 'Done' /var/log/pihole/pihole_updateGravity.log 2>/dev/null && [ -s /etc/pihole/gravity.db ]; }
 make_state() {
+	wait_for 180 "first blocklist is in" blocklist_ready
 	check "deny $TEST_DOMAIN (pihole CLI)" cli_deny "$TEST_DOMAIN"
 	wait_for 30 "$TEST_DOMAIN is blocked" blocked "$TEST_DOMAIN"
 	echo '{"groups":[{"id":"ci","name":"CI","enabled":true,"normal_lists":true,"extra":[],"url":[],"device":["02:00:00:00:00:01"],"network":[]}]}' |
@@ -214,6 +218,13 @@ check "dnsmasq answers" resolves localhost
 # checks, one a minute, it gets DNS back
 wait_for 480 "recovery: pihole-FTL answers DNS on port 53 again" ftl_on_53
 check "and blocks" blocked "$TEST_DOMAIN"
+
+step "An empty blocklist database is built again"
+rm -f /var/log/pihole/pihole_updateGravity.log
+: > /etc/pihole/gravity.db
+/etc/init.d/pihole restart
+wait_for 180 "blocklist is back" blocklist_ready
+wait_for 30 "and blocks" blocked doubleclick.net
 
 step "Uninstall"
 check "uninstaller" sh /src/install.sh uninstall -y
