@@ -38,6 +38,18 @@ first_download() {
 	/usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1
 }
 
+# Once, however often the package's setup asks for a start
+start_after_apk() {
+	exec 9>/var/lock/pihole-after-apk.lock
+	flock -n 9 || return 0
+	for _ in $(seq 300); do
+		pgrep -x apk >/dev/null || break
+		sleep 2
+	done
+	exec 9>&-
+	/etc/init.d/pihole restart
+}
+
 # USB storage state (usb_state, $USB_DIR, ...)
 . "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
 # The router's networks (hw_main_network)
@@ -93,6 +105,14 @@ start_service() {
 	# network that does not happen (3), and two DNS servers cannot share the port
 	/usr/libexec/pihole/apply-settings takeover
 	[ $? = 3 ] && return 0
+
+	# With little memory, apk and Pi-hole's first start do not fit together:
+	# apk was killed halfway through the install
+	if [ -n "$(hw_low_memory)" ] && pgrep -x apk >/dev/null; then
+		logger -t pihole "Little memory: Pi-hole starts when apk is done"
+		in_background start_after_apk
+		return 0
+	fi
 
 	# Files FTL owns: config on flash, history, logs and temp files in RAM
 	mkdir -p /etc/pihole "$RAMDIR" "$LOGDIR" /tmp/hosts
