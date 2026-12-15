@@ -106,6 +106,17 @@ fi
 docker exec -e PREVIOUS="$previous" -e SIGNED="$SIGNED" -e REPO="$REPO" "$NAME" \
 	sh /src/.github/scripts/install-test-inner.sh
 rc=$?
+
+# The system calls recorded in trace mode must all be on the x86_64 filter
+# list (seccomp-trace-x86_64.json is uploaded as an artifact either way)
+TRACE_OUT="$SRC/seccomp-trace-x86_64.json"
+if docker cp "$NAME:/root/seccomp-trace.json" "$TRACE_OUT" >/dev/null 2>&1 && [ -s "$TRACE_OUT" ]; then
+	echo; echo "== seccomp: recorded calls vs net/pihole/files/seccomp/x86_64.json"
+	bash "$SRC/.github/scripts/seccomp-check.sh" "$TRACE_OUT" "$SRC/net/pihole/files/seccomp/x86_64.json" || rc=1
+else
+	echo "::warning::No seccomp recording came out of the install test"
+fi
+
 if [ $rc -ne 0 ]; then
 	echo "--- logread (last 80 lines)"; ox logread 2>/dev/null | tail -n 80
 	echo "--- listening"; ox netstat -lnp 2>/dev/null | grep -E ':(53|5353|5354|8080|8443) '

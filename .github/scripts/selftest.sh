@@ -84,6 +84,25 @@ mkdir -p "$T/empty"
 RETRY_DELAY=0 bash "$DIR/publish-packages.sh" v1.7.0 true "$T/empty" >/dev/null 2>&1
 expect "nothing to publish fails" "$?" 1
 
+
+echo "== seccomp-check.sh"
+mkdir -p "$T/sc"
+sc() { printf '{"defaultAction":"SCMP_ACT_KILL_PROCESS","syscalls":[{"names":[%s],"action":"SCMP_ACT_ALLOW"}]}' "$2" > "$T/sc/$1"; }
+sc list.json '"read","write","openat","clone3"'
+sc trace-ok.json '"read","openat"'
+sc trace-new.json '"read","io_uring_setup"'
+bash "$DIR/seccomp-check.sh" "$T/sc/trace-ok.json" "$T/sc/list.json" >/dev/null
+expect "recorded calls on the list pass (extra allowed calls are fine)" "$?" 0
+out="$(bash "$DIR/seccomp-check.sh" "$T/sc/trace-new.json" "$T/sc/list.json")"
+expect "missing call fails and is named" "$? $(echo "$out" | sed -n 's/^  //p')" "1 io_uring_setup"
+bash "$DIR/seccomp-check.sh" "$T/sc/trace-new.json" "$T/sc/list.json" --write >/dev/null
+expect "--write adds it" "$(grep -c '"io_uring_setup"' "$T/sc/list.json") $(grep -c '"' "$T/sc/list.json")" "1 9"
+bash "$DIR/seccomp-check.sh" "$T/sc/trace-new.json" "$T/sc/list.json" >/dev/null
+expect "then passes" "$?" 0
+: > "$T/sc/empty.json"
+bash "$DIR/seccomp-check.sh" "$T/sc/empty.json" "$T/sc/list.json" >/dev/null 2>&1
+expect "empty recording is an error" "$?" 2
+
 echo
 [ $fails -eq 0 ] && echo "CI script tests passed" || echo "CI script tests: $fails FAILED"
 [ $fails -eq 0 ]

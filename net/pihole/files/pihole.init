@@ -17,6 +17,9 @@ LOGDIR=/var/log/pihole
 FAILSAFE_PORT=5354
 # Written by "/etc/init.d/pihole trace" (on flash, so it survives a restart)
 SECCOMP_TRACE=/etc/pihole/seccomp-trace.json
+# The system calls FTL may make (only for CPU families with a recorded list)
+SECCOMP_FILTER=/etc/seccomp/pihole-ftl.json
+SECCOMP_LIB=/lib/libpreload-seccomp.so
 
 # USB storage state (usb_state, $USB_DIR, ...)
 . "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
@@ -50,7 +53,7 @@ jail_rw() {
 }
 
 start_service() {
-	local enabled query_db_days usb_history_days failsafe_active usb
+	local enabled query_db_days usb_history_days failsafe_active usb seccomp
 	local gravity=/etc/pihole/gravity.db database="$RAMDIR/pihole-FTL.db" gravity_tmp="$RAMDIR"
 
 	config_load pihole
@@ -58,6 +61,7 @@ start_service() {
 	config_get query_db_days main query_db_days 1
 	config_get usb_history_days main usb_history_days 30
 	config_get_bool failsafe_active main failsafe_active 0
+	config_get_bool seccomp main seccomp 1
 	if [ "$enabled" != 1 ]; then
 		# Switched off: dnsmasq answers DNS again (without blocking). The
 		# failsafe repeats this every minute in case it is interrupted
@@ -142,6 +146,17 @@ start_service() {
 	procd_set_param group pihole
 	procd_set_param capabilities "$CAPABILITIES"
 	procd_set_param no_new_privs 1
+	# seccomp: FTL and the tools it starts may only make the system calls in
+	# $SECCOMP_FILTER; any other call stops FTL (the DNS failsafe keeps DNS
+	# working, and "dmesg | grep type=1326" names the call). Only where a
+	# list exists and procd-seccomp is installed: without the library, the
+	# jail could not start FTL at all.
+	if [ "$seccomp" = 1 ] && [ -s "$SECCOMP_FILTER" ] && [ -e "$SECCOMP_LIB" ]; then
+		procd_set_param seccomp "$SECCOMP_FILTER"
+		logger -t pihole "seccomp filter active ($SECCOMP_FILTER)"
+	elif [ "$seccomp" = 1 ] && [ -s "$SECCOMP_FILTER" ]; then
+		logger -t pihole "seccomp filter not applied: procd-seccomp is not installed"
+	fi
 
 	# The jail is a private mount namespace (with its own PID namespace).
 	# FTL itself needs little, but the dashboard can run "pihole -g", so the

@@ -13,6 +13,7 @@
 
 const callUsbStatus = rpc.declare({ object: 'luci.pihole', method: 'usb_status' });
 const callUsbRun = rpc.declare({ object: 'luci.pihole', method: 'usb_run', params: [ 'action', 'device' ] });
+const callStatus = rpc.declare({ object: 'luci.pihole', method: 'status' });
 
 const CSS = `
 .ph-log { max-height:22em; overflow:auto; white-space:pre-wrap; font-size:.85em; }
@@ -55,7 +56,10 @@ const JOB_TITLES = {
 
 return view.extend({
 	load() {
-		return callUsbStatus().catch(() => ({}));
+		return Promise.all([
+			callUsbStatus().catch(() => ({})),
+			callStatus().catch(() => ({}))
+		]);
 	},
 
 	/* ---- USB storage ---- */
@@ -191,7 +195,8 @@ return view.extend({
 		window.setTimeout(step, 1500);
 	},
 
-	render(usb) {
+	render(data) {
+		const usb = data[0], status = data[1] || {};
 		document.head.appendChild(E('style', {}, CSS));
 		this.usbNode = E('div', { 'class': 'cbi-section' });
 		this.renderUsb(usb);
@@ -227,6 +232,10 @@ return view.extend({
 			_('Pi-hole asks Quad9 and Cloudflare over HTTPS, so your internet provider cannot read which sites you look up.'));
 		flag(s, 'dnssec', _('DNSSEC'),
 			_('Reject DNS answers whose signatures do not check out (protects against forged answers).'));
+		// Only where this CPU family has a recorded list of system calls
+		if (status.seccomp_available)
+			flag(s, 'seccomp', _('Restrict system calls (seccomp)'),
+				_('Pi-hole may only make the system calls it was seen to need. If it hits one that is not on the list, it is stopped and the DNS failsafe keeps the internet working; "dmesg | grep type=1326" on the router names the call. Turn this off if Pi-hole keeps stopping, and please report the call.'));
 
 		s = group(_('Dashboard access'));
 		flag(s, 'web_https', _('HTTPS'),

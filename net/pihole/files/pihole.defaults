@@ -14,7 +14,7 @@ ftl_set() { [ "$(ftl_get "$1")" = "$2" ] || "$FTL" --config "$1" "$2" >/dev/null
 touch /etc/config/pihole
 uci -q get pihole.main >/dev/null || uci set pihole.main=pihole
 for opt in enabled=1 web_port=8080 query_db_days=1 dnsmasq_takeover=1 failsafe=1 \
-	force_dns=1 encrypted_dns=1 dnssec=1 web_lan_only=1 web_https=1 update_notice=1; do
+	force_dns=1 encrypted_dns=1 dnssec=1 web_lan_only=1 web_https=1 update_notice=1 seccomp=1; do
 	uci -q get "pihole.main.${opt%%=*}" >/dev/null || uci set "pihole.main.$opt"
 done
 uci commit pihole

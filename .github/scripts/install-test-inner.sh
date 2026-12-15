@@ -59,6 +59,35 @@ dashboard() {
 
 # Pi-hole up and answering; then a deny entry and a device group to carry
 # through the upgrade
+# seccomp (x86_64 has a filter list): the filter is on by default
+seccomp_on() { logread | grep -q "seccomp filter active"; }
+# Calls the filter blocked are in the kernel log as audit type=1326 (with
+# syscall=<number>, x86_64 numbering). The privileged container reads it.
+no_blocked_calls() {
+	dmesg >/dev/null 2>&1 || { echo "    (kernel log not readable here: not checked)"; return 0; }
+	dmesg | grep 'type=1326' > /tmp/blocked.txt
+	[ -s /tmp/blocked.txt ] || return 0
+	sed 's/^/    /' /tmp/blocked.txt; return 1
+}
+# The same actions run once with the filter enforced and once traced: DNS,
+# blocking, the CLI, the dashboard, LuCI, groups, and a blocklist update
+# started through the dashboard API (it runs inside FTL's jail)
+exercise() {
+	resolves openwrt.org; blocked "$TEST_DOMAIN"
+	pihole deny ci-trace.example >/dev/null 2>&1; pihole allow ci-trace.example >/dev/null 2>&1
+	dashboard >/dev/null
+	ubus call luci.pihole status >/dev/null 2>&1; ubus call luci.pihole insights >/dev/null 2>&1
+	echo '{"groups":[{"id":"ci","name":"CI","enabled":true,"normal_lists":true,"extra":[],"url":[],"device":["02:00:00:00:00:01"],"network":[]}]}' |
+		/usr/libexec/pihole/groups save >/dev/null 2>&1
+	(
+		BODY=/tmp/ci-api.body SID_HDR=/tmp/ci-api.sid
+		. /usr/libexec/pihole/api-lib.sh
+		login >/dev/null 2>&1
+		curl -s -m 300 -X POST -H "@$SID_HDR" "$(api_url /action/gravity)" > /tmp/ci-gravity.out 2>&1
+	)
+	grep -q 'Done' /tmp/ci-gravity.out
+}
+
 running_checks() {
 	wait_for 120 "pihole-FTL answers DNS on port 53" ftl_on_53
 	wait_for 120 "a real name resolves through Pi-hole" resolves openwrt.org
@@ -96,6 +125,7 @@ mk=/src/net/pihole/Makefile
 want="pihole-$(sed -n 's/^PKG_VERSION:=//p' $mk)-r$(sed -n 's/^PKG_RELEASE:=//p' $mk)"
 installed_version() { apk list --installed pihole 2>/dev/null | grep -q "^$want "; }
 check "this build is installed ($want)" installed_version
+check "seccomp filter active" seccomp_on
 running_checks
 if [ "$PREVIOUS" = 1 ]; then
 	step "Kept through the upgrade"
@@ -112,6 +142,21 @@ step "LuCI backend"
 apk add $FLAGS luci-app-pihole >/tmp/luci.out 2>&1 || cat /tmp/luci.out
 /etc/init.d/rpcd restart; sleep 2
 check "status says running" sh -c 'ubus call luci.pihole status | jsonfilter -e "@.running" | grep -qx true'
+
+step "seccomp: everything works with the filter enforced"
+check "dashboard blocklist update (filter on)" exercise
+wait_for 30 "pihole-FTL still answers DNS on port 53" ftl_on_53
+check "no blocked system calls" no_blocked_calls
+
+step "seccomp: record the system calls (trace mode)"
+/etc/init.d/pihole trace
+wait_for 120 "Pi-hole runs traced" ftl_on_53
+check "dashboard blocklist update (traced)" exercise
+/etc/init.d/pihole restart
+wait_for 60 "recording written" test -s /etc/pihole/seccomp-trace.json
+# Outside /tmp (RAM), so install-test.sh can copy it out of the container
+cp /etc/pihole/seccomp-trace.json /root/seccomp-trace.json 2>/dev/null
+wait_for 120 "pihole-FTL answers DNS on port 53 (filter on again)" ftl_on_53
 
 step "Off switch: dnsmasq answers DNS while Pi-hole is off"
 check "switch off (LuCI)" sh -c "ubus call luci.pihole power '{\"on\":false}' | jsonfilter -e '@.ok' | grep -qx true"

@@ -18,6 +18,7 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 - **Dashboard:** `https://<router>:8443/admin/` (self-signed certificate; the browser warns once). `http://<router>:8080/admin/` redirects there. It answers only on the LAN address and localhost. LuCI keeps ports 80 and 443.
 - **Storage:** settings (`pihole.toml`) and blocklists (`gravity.db`) live in `/etc/pihole` on flash. Query history (`/tmp/pihole/pihole-FTL.db`, 1 day by default) and logs are in RAM, which spares the flash and is cleared on reboot. Writing queries to `pihole.log` is off by default, because that file is never rotated here; the dashboard's query log reads FTL's database instead. With a USB drive, the blocklists and history move to the drive instead (see USB storage below).
 - **Privileges:** procd runs FTL as the `pihole` user inside a ujail. It gets only two Linux capabilities: binding to low ports and setting its own priority. The jail sees only the folders FTL and the blocklist updater need, read-only, and can write only to `/etc/pihole`, `/tmp/pihole`, `/var/log/pihole`, the PID file and `/dev/shm`.
+- **System calls (seccomp):** where a list of allowed system calls has been recorded (x86_64 so far, from CI), FTL may make only those; any other call stops it, the DNS failsafe keeps DNS working, and the kernel log names the call. Option `seccomp` turns it off; see [INSTALL.md](INSTALL.md#seccomp-filter).
 - **Blocklists:** StevenBlack's unified list (~150k domains), updated weekly by cron (Sunday 01:59). Very large lists can exhaust the router's 128 MB of RAM.
 - **Upstream DNS:** Quad9 and Cloudflare over DNS over HTTPS, through `https-dns-proxy` on `127.0.0.1#5053` and `#5054`. DNSSEC is checked. Upstream servers you set in the dashboard (Settings → DNS) are never changed by the package.
 - **All LAN DNS through Pi-hole:** the firewall redirects LAN DNS (port 53) to the router, rejects DNS over TLS (port 853) to the internet, and a blocklist of public DNS-over-HTTPS servers ([HaGeZi](https://github.com/hagezi/dns-blocklists)) makes browsers fall back to the router.
@@ -32,7 +33,7 @@ GitHub Actions builds the packages on every push, for every CPU family (see [.gi
 
 - **Checks:** the scripts' tests on OpenWrt's own tools, in an OpenWrt container.
 - **Build:** one job per CPU family with the OpenWrt SDK; each build's files, signature and dependencies are checked against OpenWrt's repositories for that family.
-- **Install test:** OpenWrt is booted in a container (procd, netifd, dnsmasq, firewall, rpcd), and the x86_64 build is installed there the way a router would: the last release first, then an upgrade to the new build. It checks that Pi-hole answers DNS from its jail as the `pihole` user, blocks a denied domain, serves the dashboard and LuCI status, keeps settings and device groups through the upgrade, hands DNS to dnsmasq when stopped (failsafe), and gives DNS back on uninstall.
+- **Install test:** OpenWrt is booted in a container (procd, netifd, dnsmasq, firewall, rpcd), and the x86_64 build is installed there the way a router would: the last release first, then an upgrade to the new build. It checks that Pi-hole answers DNS from its jail as the `pihole` user, blocks a denied domain, serves the dashboard and LuCI status, keeps settings and device groups through the upgrade, hands DNS to dnsmasq when stopped (failsafe) or switched off, and gives DNS back on uninstall. It runs with the seccomp filter enforced, then records the system calls in trace mode and fails if one is missing from the x86_64 list.
 - **Release** (a `v*` tag): reuses `main`'s build of the same commit when it passed all of the above, attaches one archive per CPU family (`pihole-openwrt-<tag>-<arch>.tar.gz`, with `SHA256SUMS`), and replaces the apk repository on the `packages` branch, which only ever holds the newest release.
 
 To build locally with an OpenWrt 25.12.6 SDK (`ramips/mt7621`), add this repo as a feed:
@@ -84,6 +85,7 @@ The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.
 | `force_dns` | `1` | Redirect LAN DNS to Pi-hole, block DNS over TLS and DNS-over-HTTPS servers |
 | `encrypted_dns` | `1` | Ask Quad9 and Cloudflare over HTTPS (https-dns-proxy) |
 | `dnssec` | `1` | Check DNSSEC signatures |
+| `seccomp` | `1` | Restrict FTL to its recorded system calls (where a list exists) |
 | `web_lan_only` | `1` | Dashboard only on the LAN address and localhost |
 | `web_https` | `1` | Dashboard over HTTPS on 8443; `web_port` redirects to it |
 | `update_notice` | `1` | Daily check for newer packaged Pi-hole versions |

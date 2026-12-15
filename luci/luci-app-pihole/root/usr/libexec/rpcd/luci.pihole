@@ -71,6 +71,8 @@ do_status() {
 	json_init
 	json_add_boolean enabled "$([ "$(opt enabled 1)" = 1 ] && echo 1 || echo 0)"
 	json_add_boolean failsafe_active "$([ "$(opt failsafe_active 0)" = 1 ] && echo 1 || echo 0)"
+	# seccomp filter: available on this CPU family (a list and procd-seccomp)
+	json_add_boolean seccomp_available "$([ -s /etc/seccomp/pihole-ftl.json ] && [ -e /lib/libpreload-seccomp.so ] && echo 1 || echo 0)"
 	if ftl_running; then
 		json_add_boolean running 1
 		if api GET /stats/summary; then

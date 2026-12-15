@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=12
+PKG_RELEASE:=13
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -28,7 +28,7 @@ define Package/pihole
   URL:=https://pi-hole.net
   DEPENDS:=+pihole-ftl +pihole-web +bash +curl +ca-bundle +jq \
 	+coreutils-mktemp +coreutils-stat +coreutils-sha1sum +procd-ujail +ss \
-	+https-dns-proxy
+	+https-dns-proxy +(TARGET_ramips||TARGET_x86_64):procd-seccomp
 endef
 
 define Package/pihole/description
@@ -99,6 +99,10 @@ define Package/pihole/install
 	$(INSTALL_BIN) ./files/pihole-failsafe.init $(1)/etc/init.d/pihole-failsafe
 	$(INSTALL_CONF) ./files/pihole.config $(1)/etc/config/pihole
 	$(INSTALL_DATA) ./files/pihole-ftl.json $(1)/etc/capabilities/pihole-ftl.json
+	# seccomp filter: only for CPU families with a recorded list
+	$(if $(wildcard ./files/seccomp/$(ARCH_PACKAGES).json), \
+		$(INSTALL_DIR) $(1)/etc/seccomp; \
+		$(INSTALL_DATA) ./files/seccomp/$(ARCH_PACKAGES).json $(1)/etc/seccomp/pihole-ftl.json)
 	$(INSTALL_BIN) ./files/pihole.defaults $(1)/etc/uci-defaults/90-pihole
 	$(INSTALL_DATA) ./files/pihole.hotplug $(1)/etc/hotplug.d/dhcp/50-pihole
 

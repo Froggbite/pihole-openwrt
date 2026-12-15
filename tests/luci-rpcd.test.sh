@@ -121,6 +121,7 @@ expect "status: blocking"           "$(jf "$out" '@.blocking')" disabled
 expect "status: timer"              "$(jf "$out" '@.timer')" 42
 expect "status: dashboard"          "$(jf "$out" '@.dashboard')" "https://192.168.1.1:8443/admin/"
 expect "status: update available"   "$(jf "$out" '@.update_available')" true
+expect "status: no seccomp filter here" "$(jf "$out" '@.seccomp_available')" false
 expect "status: ftl version"        "$(jf "$out" '@.versions.ftl')" v6.9
 expect "login: one login"           "$(cat $FAKE/logins)" 1
 expect "login: password escaped"    "$(jsonfilter -s "$(head -n 1 $FAKE/auth.log)" -e '@.password')" "$(cat /etc/pihole/cli_pw)"

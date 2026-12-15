@@ -76,24 +76,41 @@ The router goes back to handling DNS itself. The installer asks whether to keep 
 | Restart Pi-hole | `/etc/init.d/pihole restart` |
 | Install without being asked | add `-s -- -y` after `sh` |
 
-## Help build the seccomp filter (optional)
+## seccomp filter
 
-A seccomp filter limits which system calls Pi-hole may make, which makes a security hole in it much harder to use. The list of allowed calls has to come from a real router, so it is recorded first:
+A seccomp filter limits which system calls Pi-hole may make, which makes a security hole in it much harder to use. It is on by default where a list of allowed calls has been recorded and tested: so far **x86_64** (recorded in CI); **mipsel_24kc** follows once a recording from a real router is in. Other CPU families run without it. The log says `seccomp filter active` when Pi-hole starts with it.
 
-Recording needs the `procd-seccomp` package. It is on most routers already; if not, run `apk add procd-seccomp` first (it does not exist for every CPU family).
+If Pi-hole hits a call that is not on the list, it is stopped (the DNS failsafe keeps the internet working, without blocking) and the kernel log names the call:
+
+```sh
+dmesg | grep type=1326                       # syscall=<number> is the blocked call
+uci set pihole.main.seccomp=0 && uci commit pihole && /etc/init.d/pihole restart   # run without the filter
+```
+
+Please report the line in an issue. The switch is also in LuCI: **Services → Pi-hole → Settings → Restrict system calls**.
+
+### Record a list (new CPU family, or to complete one)
+
+Recording needs the `procd-seccomp` package (`apk add procd-seccomp`; it does not exist for every CPU family).
 
 ```sh
 /etc/init.d/pihole trace          # Pi-hole restarts and records its system calls
 ```
 
-Then use Pi-hole normally for about a day. Open the dashboard, browse its pages, and run **Tools → Update Gravity** once. Then stop the recording and look at the file:
+Then use Pi-hole normally for about a day:
+- open the dashboard, browse its pages, and run **Tools → Update Gravity** once;
+- in LuCI, open Pi-hole's Overview, Settings and Groups pages and save a group;
+- run `pihole deny example.org` and `pihole allow example.org`;
+- let a device connect (a new DHCP lease).
+
+Then stop the recording and look at the file:
 
 ```sh
 /etc/init.d/pihole restart        # back to normal; the recording is saved
 cat /etc/pihole/seccomp-trace.json
 ```
 
-Send that file's contents (it only lists system call names) in an issue or to whoever maintains your packages. While recording, Pi-hole runs without its jail and as root, so don't leave it in trace mode longer than needed.
+Send that file's contents (it only lists system call names) in an issue. While recording, Pi-hole runs without its jail and as root, so don't leave it in trace mode longer than needed.
 
 ## If something goes wrong
 
