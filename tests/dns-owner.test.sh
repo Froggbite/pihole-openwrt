@@ -129,6 +129,8 @@ case_of() { # name enabled failsafe_active takeover saved current expect_port ex
 		set pihole.main.failsafe_active=$3
 		set pihole.main.takeover_done=$4
 		set pihole.main.saved_dnsmasq_port=$5
+		add_list pihole.main.dns_networks=lan
+		add_list pihole.main.dns_networks=guest
 	X
 	uci commit; owner apply
 	expect "$1" "$(port) $(journal | wc -w)" "${7:--} $8"
