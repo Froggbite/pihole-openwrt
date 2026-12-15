@@ -39,6 +39,9 @@ count() {
 reset() { rm -f "$STATE/fails" "$STATE/goods"; }
 
 fall_back() {
+	# It may hang and still hold port 53. In the background: whatever happens
+	# to the service, dnsmasq gets its turn
+	/etc/init.d/pihole stop >/dev/null 2>&1 &
 	"$OWNER" fall-back
 	# Restarted with failsafe_active=1, FTL moves to $ALT_PORT
 	/etc/init.d/pihole restart

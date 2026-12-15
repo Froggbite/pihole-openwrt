@@ -212,8 +212,11 @@ wait_for 45 "pihole-FTL answers DNS on port 53 again" ftl_on_53
 
 step "Failsafe: dnsmasq takes over when Pi-hole hangs"
 # Frozen, it answers nothing but still holds port 53: the hard case
+clashes() { logread | grep -c 'Address in use'; }
+before="$(clashes)"
 kill -STOP "$(ftl_pid)"
 wait_for 300 "dnsmasq answers DNS on port 53" dnsmasq_on_53
+check "at its first try" sh -c "[ $(clashes) -le $before ]"
 check "dnsmasq answers" resolves localhost
 # The failsafe has started Pi-hole again, on its spare port; after 5 good
 # checks, one a minute, it gets DNS back

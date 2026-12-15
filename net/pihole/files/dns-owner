@@ -65,6 +65,19 @@ announce() {
 # 1.8 no list of networks either (it only announced on lan)
 older_version() { [ -z "$(opt saved_localuse)" ]; }
 
+# dnsmasq cannot start while a stopping Pi-hole still holds port 53, and procd
+# gives up on it after a few tries; its DHCP would be gone too. Pi-hole is
+# killed after 15 seconds (pihole.init)
+restart_dnsmasq() { # PORT it is about to use
+	if [ "$1" != 0 ]; then
+		for _ in $(seq 20); do
+			pgrep -f '^/usr/bin/pihole-FTL -f' >/dev/null || break
+			sleep 1
+		done
+	fi
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+}
+
 # apply [force]: force restarts dnsmasq even when its settings are right
 apply() {
 	local want changed
@@ -90,7 +103,7 @@ apply() {
 	[ -n "$changed" ] || return 0
 	# Not running yet during the first boot of an image; it starts later
 	[ -n "$FIRST" ] && ! /etc/init.d/dnsmasq running >/dev/null 2>&1 && return 0
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+	restart_dnsmasq "$want"
 	return 0
 }
 
@@ -134,7 +147,7 @@ give_back() {
 			uci -q delete "pihole.main.$v"
 		done
 		uci commit pihole
-		/etc/init.d/dnsmasq restart >/dev/null 2>&1
+		restart_dnsmasq
 	fi
 	# The redirect to this router and the DNS over TLS block (force_dns)
 	uci -q delete firewall.pihole_dns
