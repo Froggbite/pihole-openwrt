@@ -100,10 +100,16 @@ router() {
 	[ -z "$1" ] || uci set dhcp.@dnsmasq[0].port="$1"
 	uci commit
 	save
-}
+} >/dev/null
 save() { uci export dhcp > "$F/dhcp.before"; uci export firewall > "$F/firewall.before"; }
-# What differs from before Pi-hole, empty when nothing does
-left() { uci export "$1" | diff "$F/$1.before" - | grep '^[<>]' | tr -s '\t ' ' ' | tr '\n' ';'; }
+# What differs from before Pi-hole ("+line" added, "-line" gone), empty when
+# nothing does. OpenWrt has no diff.
+left() {
+	uci export "$1" > "$F/$1.after"
+	awk '{ sub(/^[ \t]+/, "") } $0 == "" { next }
+		NR == FNR { n[$0]--; next } { n[$0]++ }
+		END { for (l in n) if (n[l]) printf "%s%s;", (n[l] > 0 ? "+" : "-"), l }' "$F/$1.before" "$F/$1.after"
+}
 # Pi-hole's first start: takeover, DHCP, firewall
 install() { apply takeover; apply dns_announce; apply force_dns; }
 
@@ -140,6 +146,9 @@ owner "failsafe active, off"    0 1   1 ""   ""   ""   0
 owner "failsafe active -> saved" 1 1  1 5353 0    5353 1
 owner "no takeover: untouched"  0 ""  0 ""   0    0    0
 owner "on after failsafe"       1 ""  1 5353 5353 0    1
+
+router; uci set dhcp.lan.ignore=1; uci -q delete dhcp.iot.dhcp_option
+expect "(the comparison notices changes)" "$(left dhcp | tr ';' '\n' | sort | tr '\n' ' ')" "+option ignore '1' -list dhcp_option '6,9.9.9.9' "
 
 # --- takeover ------------------------------------------------------------------------
 echo "-- takeover"
@@ -249,8 +258,8 @@ done
 router; install; remove
 expect "removed: firewall rules are gone" "$(left firewall)" ""
 expect "removed: no state left" "$(state)" ""
-router; install; upgraded ifup
-known_bug "upgraded: firewall rules are gone" "$(left firewall | cut -c1-40)" ""
+router 5353; install; upgraded ifup
+known_bug "upgraded: firewall rules are gone" "$(left firewall | grep -o 'Pi-hole: [^;]*' | tr '\n' ' ')" ""
 known_bug "upgraded: no state left" "$(uci show pihole | grep -c saved_dnsmasq_port)" 0
 expect "upgraded: the hook removes itself" "$([ -e "$F/hook" ] || echo gone)" gone
 expect "upgraded: reminder at login" "$(grep -c 'install.sh' /etc/profile.d/pihole-reinstall.sh)" 1
