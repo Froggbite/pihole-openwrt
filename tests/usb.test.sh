@@ -240,6 +240,7 @@ start_with() {
 		unset PIHOLE_RAM
 		. /lib/functions.sh
 		. "$REPO/net/pihole/files/pihole.init"
+		PROG=/bin/true  # the FTL version check succeeds in this fixture
 		ftl_set() { echo "$1=$2" >> "$F/ftl.log"; }
 		procd_open_instance() { :; }; procd_close_instance() { :; }
 		procd_set_param() { :; }; procd_add_jail() { :; }

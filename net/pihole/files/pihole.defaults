@@ -48,9 +48,6 @@ if [ "$(uci -q get pihole.main.takeover_done)" != 1 ]; then
 		echo "$msg" >&2
 		logger -t pihole "$msg"
 	fi
-	# Port 53 goes from dnsmasq to Pi-hole (logs why if it cannot)
-	/usr/libexec/pihole/dns-owner take ||
-		echo "DNS is left as it was. Run /usr/libexec/pihole/detect to see why." >&2
 fi
 
 # --- Pi-hole settings ---------------------------------------------------------

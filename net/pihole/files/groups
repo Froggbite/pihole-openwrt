@@ -135,9 +135,6 @@ add_groups_array() {
 # Pi-hole group id of "openwrt-<id>" (from $WORK/ids)
 gid_of() { awk -F'\t' -v n="$PREFIX$1" '$1 == n { print $2 }' "$WORK/ids"; }
 
-# Ids of all openwrt groups, one per line
-openwrt_gids() { awk -F'\t' -v p="$PREFIX" 'index($1, p) == 1 { print $2 }' "$WORK/ids"; }
-
 batch_delete() { # path json-array
 	[ "$2" = '[]' ] && return 0
 	api POST "$1:batchDelete" "$2" || warn "could not delete from $1 (HTTP $code)"
@@ -145,12 +142,37 @@ batch_delete() { # path json-array
 
 # --- apply ----------------------------------------------------------------------
 
-# Reads the copy of GET /lists made in apply
-ljget() { jsonfilter -i "$WORK/lists.json" -e "$1" 2>/dev/null; }
+# Parse the snapshot once and index the requested memberships by address.
+# The plan is tab-separated operation, label, and compact JSON body.
+plan_lists() {
+	jq -r --arg prefix "$PREFIX" --arg mark "$MARK" \
+		--rawfile ids "$WORK/ids" --rawfile requested "$WORK/lists" '
+		def rows: split("\n") | map(select(length > 0) | split("\t"));
+		def operation($do; $address; $body):
+			$do + "\t" + ($address | @uri) + "\t" + ($body | tojson);
+		($ids | rows | map(select(.[0] | startswith($prefix))
+			| {key: (.[0] | ltrimstr($prefix)), value: (.[1] | tonumber)}) | from_entries) as $gids
+		| ($gids | [.[] | {key: tostring, value: true}] | from_entries) as $owned
+		| ($requested | rows | group_by(.[0]) | map({key: .[0][0],
+			value: ([.[] | $gids[.[1]] | select(. != null)] | unique)}) | from_entries) as $want
+		| [.lists[] | select(.type == "block")] as $lists
+		| ($lists | map({key: .address, value: true}) | from_entries) as $seen
+		| [$lists[] | select(((.comment // "") | startswith($mark))
+			and (($want[.address] // []) | length == 0)) | {item: .address, type}] as $removed
+		| ($removed | map({key: .item, value: true}) | from_entries) as $deleting
+		| ($lists[] | select($deleting[.address] != true)
+			| (.groups // [] | sort) as $old
+			| (([$old[] | select($owned[tostring] != true)] + ($want[.address] // [])) | unique) as $groups
+			| select($groups != $old)
+			| operation("update"; .address; {type, comment: (.comment // ""), enabled: (.enabled != false), groups: $groups})),
+		  (if $removed | length > 0 then operation("delete"; "lists"; $removed) else empty end),
+		  ($want | to_entries[] | select($seen[.key] != true and (.value | length > 0))
+			| operation("add"; .key; {type: "block", comment: ($mark + " added for device groups"), enabled: true, groups: .value}))
+	' "$BODY"
+}
 
 cmd_apply() {
-	local n i id enabled name gid client normal comment groups addr type cur
-	local keep del new=0 en want
+	local n i id enabled name gid client normal comment del op addr data new=0
 
 	if [ "$1" = --wait ]; then
 		n=0
@@ -213,54 +235,17 @@ cmd_apply() {
 	# 3. Blocklists: each wanted list gets exactly the openwrt groups that
 	#    want it; other groups on lists you added yourself stay as they are
 	api GET /lists || die "could not read the blocklists"
-	# Keep a copy: the PUTs below overwrite $BODY
-	cp "$BODY" "$WORK/lists.json"
-	n="$(jget '@.lists[*].id' | grep -c .)"; i=0
-	: > "$WORK/seen"; del='['
-	while [ $i -lt "$n" ]; do
-		addr="$(ljget "@.lists[$i].address")"; type="$(ljget "@.lists[$i].type")"
-		comment="$(ljget "@.lists[$i].comment")"; en="$(ljget "@.lists[$i].enabled")"
-		cur="$(ljget "@.lists[$i].groups[*]" | sort -n)"
-		i=$((i + 1))
-		[ "$type" = block ] || continue
-		echo "$addr" >> "$WORK/seen"
-		# Groups this list should have: its other groups, plus the wanted ones
-		keep="$(echo "$cur" | awk -v o=" $(openwrt_gids | tr '\n' ' ') " 'NF && index(o, " " $1 " ") == 0')"
-		want="$(awk -F'\t' -v u="$addr" '$1 == u { print $2 }' "$WORK/lists" |
-			while read -r id; do gid_of "$id"; done)"
-		groups="$(printf '%s\n%s\n' "$keep" "$want" | grep . | sort -nu)"
-		case "$comment" in
-			"$MARK"*)
-				if [ -z "$want" ]; then
-					del="$del{\"item\":\"$addr\",\"type\":\"block\"},"
-					continue
-				fi ;;
+	plan_lists > "$WORK/list-plan" || die "could not plan blocklist changes"
+	while IFS="$(printf '\t')" read -r op addr data; do
+		case "$op" in
+			delete) batch_delete /lists "$data" ;;
+			*) if api PUT "/lists/$addr" "$data"; then
+				[ "$op" != add ] || new=1
+			else
+				warn "could not $op the list $addr (HTTP $code)"
+			fi ;;
 		esac
-		[ "$groups" = "$cur" ] && continue
-		json_init
-		json_add_string type block
-		json_add_string comment "$comment"
-		json_add_boolean enabled "$([ "$en" = false ] && echo 0 || echo 1)"
-		add_groups_array $groups
-		api PUT "/lists/$(urlenc "$addr")" "$(json_dump)" || warn "could not update the list $addr (HTTP $code)"
-	done
-	batch_delete /lists "${del%,}]"
-	for addr in $(cut -f1 "$WORK/lists" | sort -u); do
-		grep -qxF "$addr" "$WORK/seen" && continue
-		want="$(awk -F'\t' -v u="$addr" '$1 == u { print $2 }' "$WORK/lists" |
-			while read -r id; do gid_of "$id"; done | sort -nu)"
-		[ -n "$want" ] || continue
-		json_init
-		json_add_string type block
-		json_add_string comment "$MARK added for device groups"
-		json_add_boolean enabled 1
-		add_groups_array $want
-		if api PUT "/lists/$(urlenc "$addr")" "$(json_dump)"; then
-			new=1
-		else
-			warn "could not add the list $addr (HTTP $code)"
-		fi
-	done
+	done < "$WORK/list-plan"
 
 	say "Device groups applied: $(grep -c . "$WORK/groups") groups, $(grep -c . "$WORK/clients") devices or networks."
 	if [ "$new" = 1 ]; then

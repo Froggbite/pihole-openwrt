@@ -253,8 +253,13 @@ for how in remove "upgraded ifup"; do
 	$how
 	expect "and gives back again" "$(left dhcp)" ""
 	# Versions before 1.8 only announced on lan and kept no list
-	router; install; uci -q delete pihole.main.dns_networks; uci -q delete dhcp.visitors.dhcp_option; uci commit; $how
+	router; install; uci -q delete pihole.main.dns_networks; uci -q delete pihole.main.saved_localuse; uci -q delete dhcp.visitors.dhcp_option; uci commit; $how
 	expect "taken over by an older version" "$(left dhcp)" ""
+	# The user had already told devices to use the router, in the same words
+	router; uci add_list dhcp.visitors.dhcp_option=6,0.0.0.0; uci commit; save; install; owner take; $how
+	expect "the user's own DNS option on guest is kept" "$(left dhcp)" ""
+	router; uci add_list dhcp.lan.dhcp_option=6,0.0.0.0; uci set dhcp.visitors.ignore=1; uci commit; save; install; owner take; $how
+	expect "and on lan" "$(left dhcp)" ""
 	router; uci -q delete dhcp.@dnsmasq[0].localuse; uci commit; save; install; $how
 	expect "localuse, when it was not set" "$(left dhcp)" ""
 done

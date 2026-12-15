@@ -55,7 +55,7 @@ jobs:
       - name: Scripts on OpenWrt 25.12.6 (real uci, jshn, jsonfilter)
         run: |
           docker run --rm -v "$PWD:/src:ro" --entrypoint /bin/sh \
-            openwrt/rootfs:x86_64-25.12.6 /src/tests/run.sh
+            openwrt/rootfs:x86_64-25.12.6 -ec 'apk add --no-cache jq; /src/tests/run.sh'
 
 
   # What to build: the packages all routers share, and one engine

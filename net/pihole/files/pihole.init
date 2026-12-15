@@ -84,7 +84,7 @@ jail_rw() {
 }
 
 start_service() {
-	local enabled query_db_days usb_history_days failsafe_active usb seccomp
+	local enabled query_db_days usb_history_days failsafe_active usb seccomp takeover_done
 	local gravity=/etc/pihole/gravity.db database="$RAMDIR/pihole-FTL.db" gravity_tmp="$RAMDIR"
 
 	config_load pihole
@@ -93,6 +93,7 @@ start_service() {
 	config_get usb_history_days main usb_history_days 30
 	config_get_bool failsafe_active main failsafe_active 0
 	config_get_bool seccomp main seccomp 1
+	config_get_bool takeover_done main takeover_done 0
 	if [ "$enabled" != 1 ]; then
 		# Switched off: dnsmasq answers DNS again (without blocking). The
 		# failsafe repeats this every minute in case it is interrupted
@@ -101,19 +102,23 @@ start_service() {
 		return 0
 	fi
 
-	# Port 53 for Pi-hole (the first time, taken over from dnsmasq). Without
-	# a clear main network that does not happen (3), and two DNS servers
-	# cannot share the port
-	/usr/libexec/pihole/dns-owner take
-	[ $? = 3 ] && return 0
-
 	# With little memory, apk and Pi-hole's first start do not fit together:
-	# apk was killed halfway through the install
+	# keep DNS with dnsmasq while waiting for the package install to finish.
 	if [ -n "$(hw_low_memory)" ] && pgrep -x apk >/dev/null; then
 		logger -t pihole "Little memory: Pi-hole starts when apk is done"
 		in_background start_after_apk
 		return 0
 	fi
+
+	if [ "$takeover_done" != 1 ] && ! "$PROG" version >/dev/null 2>&1; then
+		logger -t pihole "pihole-FTL does not run on this router. DNS stays with dnsmasq."
+		return 1
+	fi
+
+	# First start: take port 53 over from dnsmasq. If the main network is
+	# unclear, leave dnsmasq running and wait for an explicit selection.
+	/usr/libexec/pihole/dns-owner take
+	[ $? = 3 ] && return 0
 
 	# Files FTL owns: config on flash, history, logs and temp files in RAM
 	mkdir -p /etc/pihole "$RAMDIR" "$LOGDIR" /tmp/hosts

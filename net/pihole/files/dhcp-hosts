@@ -15,52 +15,32 @@ LEASES=/tmp/dhcp.leases
 domain="$(uci -q get dhcp.@dnsmasq[0].domain)"
 domain="${domain:-lan}"
 
-valid_name() {
-	case "$1" in
-		''|'*'|*[!A-Za-z0-9-]*) return 1 ;;
-	esac
-	return 0
-}
-
-entry() {
-	echo "$1 $2 $2.$domain"
-}
-
-rebuild() {
-	local tmp expiry mac ip name rest
-	mkdir -p /tmp/hosts
-	tmp="$HOSTS_FILE.$$"
-	: > "$tmp"
-	if [ -f "$LEASES" ]; then
-		while read -r expiry mac ip name rest; do
-			valid_name "$name" && entry "$ip" "$name" >> "$tmp"
-		done < "$LEASES"
-	fi
-	mv -f "$tmp" "$HOSTS_FILE"
-}
-
-remove_ip() {
-	[ -f "$HOSTS_FILE" ] || return 0
-	awk -v ip="$1" '$1 != ip' "$HOSTS_FILE" > "$HOSTS_FILE.$$"
-	mv -f "$HOSTS_FILE.$$" "$HOSTS_FILE"
-}
-
 case "$1" in
-	rebuild)
-		rebuild
-		;;
-	add|update)
-		[ -n "$2" ] || exit 0
-		mkdir -p /tmp/hosts
-		remove_ip "$2"
-		valid_name "$3" && entry "$2" "$3" >> "$HOSTS_FILE"
-		;;
-	remove)
-		[ -n "$2" ] && remove_ip "$2"
-		;;
+	rebuild) ;;
+	add|update|remove) [ -n "$2" ] || exit 0 ;;
 	*)
 		echo "usage: $0 rebuild | add|update|remove IP [NAME]" >&2
 		exit 1
 		;;
 esac
-exit 0
+
+# Startup rebuilds and lease hooks are separate processes. Serialize the
+# read and write, and publish the complete file outside FTL's watched directory.
+mkdir -p /tmp/hosts /var/lock || exit 1
+exec 9>/var/lock/pihole-dhcp-hosts.lock
+flock -x 9 || exit 1
+[ "$1" != remove ] || [ -f "$HOSTS_FILE" ] || exit 0
+tmp="$(mktemp /tmp/pihole-dhcp-hosts.XXXXXX)" || exit 1
+trap 'rm -f "$tmp"' EXIT
+
+input="$HOSTS_FILE"
+[ "$1" != rebuild ] || input="$LEASES"
+[ -f "$input" ] || input=/dev/null
+LC_ALL=C awk -v action="$1" -v ip="$2" -v name="$3" -v domain="$domain" '
+	function emit(ip, name) {
+		if (name ~ /^[A-Za-z0-9-]+$/) print ip, name, name "." domain
+	}
+	action == "rebuild" { emit($3, $4); next }
+	$1 != ip { print }
+	END { if (action == "add" || action == "update") emit(ip, name) }
+' "$input" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$HOSTS_FILE"

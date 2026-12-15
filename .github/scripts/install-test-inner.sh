@@ -210,8 +210,9 @@ step "Killed (as when memory runs out): comes back by itself"
 kill -9 "$(ftl_pid)"; sleep 1
 wait_for 45 "pihole-FTL answers DNS on port 53 again" ftl_on_53
 
-step "Failsafe: dnsmasq takes over when Pi-hole stops"
-/etc/init.d/pihole stop
+step "Failsafe: dnsmasq takes over when Pi-hole hangs"
+# Frozen, it answers nothing but still holds port 53: the hard case
+kill -STOP "$(ftl_pid)"
 wait_for 300 "dnsmasq answers DNS on port 53" dnsmasq_on_53
 check "dnsmasq answers" resolves localhost
 # The failsafe has started Pi-hole again, on its spare port; after 5 good

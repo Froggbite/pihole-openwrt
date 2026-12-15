@@ -146,8 +146,7 @@ grep -q '# pihole-updatecheck' /etc/crontabs/root ||
 /etc/init.d/cron enable
 /etc/init.d/cron restart
 
-# dnsmasq picks up port=0 (DNS off) and the DHCP hostname hook, then Pi-hole
-# takes port 53
+# dnsmasq picks up the DHCP hostname hook. Pi-hole takes port 53 at startup.
 /etc/init.d/dnsmasq restart
 /etc/init.d/pihole restart
 
