@@ -23,6 +23,21 @@ SECCOMP_TRACE=/etc/pihole/seccomp-trace.json
 SECCOMP_FILTER="/usr/share/pihole/seccomp/$(head -n 1 /etc/apk/arch 2>/dev/null).json"
 SECCOMP_LIB=/lib/libpreload-seccomp.so
 
+# Work that goes on after this script ends must not keep the service's lock
+# (OpenWrt holds it open as file 1000, which child processes inherit): every
+# restart, also the failsafe's, would wait until the work is done
+in_background() {
+	( "$@" ) 1000>&- </dev/null >/dev/null 2>&1 &
+}
+
+# One at a time: a second start during the first download does not need its own
+first_download() {
+	exec 9>/var/lock/pihole-first-download.lock
+	flock -n 9 || return 0
+	sleep 20
+	/usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1
+}
+
 # USB storage state (usb_state, $USB_DIR, ...)
 . "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
 # The router's networks (hw_main_network)
@@ -196,12 +211,12 @@ start_service() {
 
 	# Device groups (LuCI: Services, Pi-hole, Groups), applied once the API
 	# answers, so changes made to them in the dashboard are undone
-	( /usr/libexec/pihole/groups apply --wait >/dev/null 2>&1 ) </dev/null >/dev/null 2>&1 &
+	in_background /usr/libexec/pihole/groups apply --wait
 
 	# First start (or a failed first download): build the blocklist database
 	# once DNS is up.
 	if [ ! -s "$gravity" ]; then
-		(sleep 20; /usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1) &
+		in_background first_download
 	fi
 }
 

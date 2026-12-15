@@ -164,6 +164,12 @@ else
 	make_state
 fi
 
+step "Restarts do not wait for background work"
+# Right after a start, the device groups are still waiting for Pi-hole's API
+/etc/init.d/pihole restart
+check "the service lock is free again" flock -n /var/lock/procd_pihole.lock true
+wait_for 60 "pihole-FTL answers DNS on port 53" ftl_on_53
+
 step "LuCI backend"
 apk add $FLAGS luci-app-pihole >/tmp/luci.out 2>&1 || cat /tmp/luci.out
 /etc/init.d/rpcd restart; sleep 2
