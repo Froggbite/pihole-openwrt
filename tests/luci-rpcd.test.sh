@@ -111,6 +111,18 @@ out="$(sh "$PLUGIN" list)"
 expect "list names the methods" "$(jf "$out" '@.status' >/dev/null && jf "$out" '@.blocking.seconds')" 0
 expect "list: domain and power"     "$(jf "$out" '@.domain.list') $(jf "$out" '@.power.on')" "str true"
 
+# --- hardware: the saved facts, with the profile in use --------------------
+export PIHOLE_FACTS="$FAKE/hardware.json"
+rm -f "$PIHOLE_FACTS"
+expect "hardware: no facts yet"     "$(jf "$(call hardware)" '@.model')" ""
+echo '{"model":"Test Router","ram_mb":121,"profile":"full","other_networks":["guest"],"features":{"usb":true}}' > "$PIHOLE_FACTS"
+out="$(call hardware)"
+expect "hardware: facts"            "$(jf "$out" '@.model') $(jf "$out" '@.ram_mb') $(jf "$out" '@.other_networks[0]') $(jf "$out" '@.features.usb')" "Test Router 121 guest true"
+expect "hardware: detected profile" "$(jf "$out" '@.profile')" "full"
+uci set pihole.main.profile=small; uci commit pihole
+expect "hardware: the profile set wins" "$(jf "$(call hardware)" '@.profile')" "small"
+uci delete pihole.main.profile; uci commit pihole
+
 # --- status: logs in once, reads everything --------------------------------
 out="$(call status)"
 expect "status: running"            "$(jf "$out" '@.running')" true

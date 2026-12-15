@@ -379,7 +379,7 @@ jobs:
         include:
           - { ram: 128, expect: full }
           - { ram: 64, expect: small }
-          - { ram: 40, expect: refused }
+          - { ram: 48, expect: refused }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
@@ -392,8 +392,8 @@ jobs:
         run: |
           signed=1
           [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-x86 >/dev/null
-          bash .github/scripts/vm-test.sh "$OPENWRT" "${{ matrix.ram }}" repo/x86_64 "$signed" "${{ matrix.expect }}"
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-mips bind9-dnsutils >/dev/null
+          bash .github/scripts/vm-test.sh "$OPENWRT" "${{ matrix.ram }}" repo/mipsel_24kc "$signed" "${{ matrix.expect }}"
 
   # Releases: one archive per engine on the GitHub release, and the apk
   # repository routers update from, on the "packages" branch:

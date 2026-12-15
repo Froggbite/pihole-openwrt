@@ -352,6 +352,15 @@ do_power() {
 	json_dump
 }
 
+# The facts saved by /usr/libexec/pihole/detect, with the profile in use
+do_hardware() {
+	local f="${PIHOLE_FACTS:-/etc/pihole/hardware.json}" p
+	[ -s "$f" ] && json_load "$(cat "$f")" 2>/dev/null || json_init
+	p="$(uci -q get pihole.main.profile)"
+	[ -n "$p" ] && json_add_string profile "$p"
+	json_dump
+}
+
 # --- USB storage (package pihole-usb) ---
 
 # The USB tool's job runs in the background, like a blocklist update
@@ -475,7 +484,7 @@ do_groups_save() {
 
 case "$1" in
 	list)
-		echo '{"status":{},"insights":{},"check":{"domain":"str"},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true},"usb_status":{},"usb_run":{"action":"str","device":"str"},"groups_info":{},"groups_save":{"groups":[]}}'
+		echo '{"status":{},"insights":{},"check":{"domain":"str"},"blocking":{"enable":true,"seconds":0},"restart":{},"gravity":{},"domain":{"domain":"str","list":"str"},"power":{"on":true},"hardware":{},"usb_status":{},"usb_run":{"action":"str","device":"str"},"groups_info":{},"groups_save":{"groups":[]}}'
 		;;
 	call)
 		case "$2" in
@@ -487,6 +496,7 @@ case "$1" in
 			gravity) do_gravity ;;
 			domain) do_domain ;;
 			power) do_power ;;
+			hardware) do_hardware ;;
 			usb_status) do_usb_status ;;
 			usb_run) do_usb_run ;;
 			groups_info) do_groups_info ;;

@@ -31,8 +31,14 @@ lease() { # BRIDGE
 }
 
 step "A router with renamed and extra networks"
+# BusyBox's ip cannot make the veth pair lease() uses
+apk update >/dev/null 2>&1; apk add ip-tiny >/dev/null 2>&1; expect "test tool ip-tiny" "$?" 0
+# A real router lists its LAN ports; that is what tells "home" from "guest"
+echo '{"model":{"id":"test","name":"Test router"},"network":{"lan":{"ports":["lan1","lan2"]},"wan":{"device":"eth0"}}}' > /etc/board.json
 uci -q batch <<'X'
 	rename network.lan=home
+	add_list network.@device[0].ports=lan1
+	add_list network.@device[0].ports=lan2
 	set network.guestdev=device
 	set network.guestdev.name=br-guest
 	set network.guestdev.type=bridge

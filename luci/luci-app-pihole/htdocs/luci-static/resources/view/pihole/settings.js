@@ -14,6 +14,7 @@
 const callUsbStatus = rpc.declare({ object: 'luci.pihole', method: 'usb_status' });
 const callUsbRun = rpc.declare({ object: 'luci.pihole', method: 'usb_run', params: [ 'action', 'device' ] });
 const callStatus = rpc.declare({ object: 'luci.pihole', method: 'status' });
+const callHardware = rpc.declare({ object: 'luci.pihole', method: 'hardware' });
 
 const CSS = `
 .ph-log { max-height:22em; overflow:auto; white-space:pre-wrap; font-size:.85em; }
@@ -58,7 +59,8 @@ return view.extend({
 	load() {
 		return Promise.all([
 			callUsbStatus().catch(() => ({})),
-			callStatus().catch(() => ({}))
+			callStatus().catch(() => ({})),
+			callHardware().catch(() => ({}))
 		]);
 	},
 
@@ -195,6 +197,36 @@ return view.extend({
 		window.setTimeout(step, 1500);
 	},
 
+	/* ---- What the install detected (read-only) ---- */
+
+	renderHardware(h) {
+		if (!h || !h.model)
+			return E([]);
+		const main = h.main_network
+			? h.main_network + (h.main_address ? ' (' + h.main_address + ')' : '')
+			: _('not clear');
+		const others = h.other_networks || [];
+		const row = (name, value) => E('tr', { 'class': 'tr' }, [
+			E('td', { 'class': 'td left', 'width': '33%' }, name),
+			E('td', { 'class': 'td left' }, [ value ])
+		]);
+		return E('div', { 'class': 'cbi-section' }, [
+			E('h3', _('This router')),
+			E('table', { 'class': 'table' }, [
+				row(_('Model'), h.model + ' (' + h.arch + ')'),
+				row(_('Memory'), fmtSize(h.ram_mb)),
+				row(_('Profile'), h.profile == 'small'
+					? _('Small: a smaller blocklist, for routers with little memory or flash')
+					: _('Full')),
+				row(_('Main network'), main),
+				others.length ? row(_('Other networks'), others.join(', ')) : ''
+			])
+		].concat(
+			(h.unsupported || []).map(reason => E('div', { 'class': 'ph-note bad' }, [ reason ])),
+			E('p', { 'class': 'ph-muted' }, _('Detected when Pi-hole was installed or updated. After a hardware or network change, run "/usr/libexec/pihole/detect apply --again" on the router.'))
+		));
+	},
+
 	render(data) {
 		const usb = data[0], status = data[1] || {};
 		document.head.appendChild(E('style', {}, CSS));
@@ -266,9 +298,10 @@ return view.extend({
 		flag(s, 'update_notice', _('Tell me about updates'),
 			_('Check once a day for a newer Pi-hole package and show it on the Overview page and in the dashboard.'));
 
-		// USB storage goes above the option groups
+		// USB storage goes above the option groups, the router's facts below
 		return m.render().then(node => {
 			node.insertBefore(this.usbNode, node.querySelector('.cbi-section'));
+			node.appendChild(this.renderHardware(data[2]));
 			return node;
 		});
 	}

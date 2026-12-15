@@ -20,7 +20,7 @@ Use your router's address if it isn't `192.168.1.1`.
 wget -qO- https://raw.githubusercontent.com/Froggbite/pihole-openwrt/main/install.sh | sh
 ```
 
-The installer checks your router, adds the signed Pi-hole package repository, explains what it will change, and asks before changing anything.
+The installer checks your router (memory, flash, network layout) and picks settings that fit, adds the signed Pi-hole package repository, explains what it will change, and asks before changing anything.
 
 **Write down the password** it prints (`Pi-hole dashboard password: ...`).
 
@@ -74,6 +74,8 @@ The router goes back to handling DNS itself. The installer asks whether to keep 
 | Turn blocking off for 5 minutes | LuCI: Services → Pi-hole → Pause blocking |
 | Switch Pi-hole off (router answers DNS) | `uci set pihole.main.enabled=0 && uci commit pihole && /etc/init.d/pihole restart` |
 | Restart Pi-hole | `/etc/init.d/pihole restart` |
+| See what was detected about the router | `/usr/libexec/pihole/detect` |
+| Install on a main network not called `lan` | add `-s -- --lan NAME` after `sh` (only if the installer cannot tell) |
 | Install without being asked | add `-s -- -y` after `sh` |
 
 ## seccomp filter

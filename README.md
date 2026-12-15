@@ -19,7 +19,7 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 - **Storage:** settings (`pihole.toml`) and blocklists (`gravity.db`) live in `/etc/pihole` on flash. Query history (`/tmp/pihole/pihole-FTL.db`, 1 day by default) and logs are in RAM, which spares the flash and is cleared on reboot. Writing queries to `pihole.log` is off by default, because that file is never rotated here; the dashboard's query log reads FTL's database instead. With a USB drive, the blocklists and history move to the drive instead (see USB storage below).
 - **Privileges:** procd runs FTL as the `pihole` user inside a ujail. It gets only two Linux capabilities: binding to low ports and setting its own priority. The jail sees only the folders FTL and the blocklist updater need, read-only, and can write only to `/etc/pihole`, `/tmp/pihole`, `/var/log/pihole`, the PID file and `/dev/shm`.
 - **System calls (seccomp):** where a list of allowed system calls has been recorded (x86_64 so far, from CI), FTL may make only those; any other call stops it, the DNS failsafe keeps DNS working, and the kernel log names the call. Option `seccomp` turns it off; see [INSTALL.md](INSTALL.md#seccomp-filter).
-- **Blocklists:** StevenBlack's unified list (~150k domains), updated weekly by cron (Sunday 01:59). Very large lists can exhaust the router's 128 MB of RAM.
+- **Blocklists:** StevenBlack's unified list (about 91,000 domains), updated weekly by cron (Sunday 01:59). Very large lists can exhaust the router's 128 MB of RAM.
 - **Upstream DNS:** Quad9 and Cloudflare over DNS over HTTPS, through `https-dns-proxy` on `127.0.0.1#5053` and `#5054`. DNSSEC is checked. Upstream servers you set in the dashboard (Settings → DNS) are never changed by the package.
 - **All LAN DNS through Pi-hole:** the firewall redirects LAN DNS (port 53) to the router, rejects DNS over TLS (port 853) to the internet, and a blocklist of public DNS-over-HTTPS servers ([HaGeZi](https://github.com/hagezi/dns-blocklists)) makes browsers fall back to the router.
 - **Update notice:** a daily cron job checks this repository for newer Pi-hole versions; the dashboard shows "update available" when there is one.
@@ -69,6 +69,18 @@ If the router has LuCI, the installer adds `luci-app-pihole`: **Services → Pi-
 
 The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.pihole`) that logs in to Pi-hole's API on the router with Pi-hole's own CLI password; that password never reaches the browser.
 
+### Hardware detection
+
+The install looks at the router first and sets itself up to match, in two steps like OpenWrt does: it records the facts, then fills in settings from them. It never changes a setting you already have.
+
+- **Memory and flash** choose the `full` or the `small` profile. The small one starts with a shorter blocklist (OISD small, about 69,000 domains).
+- **The main network** is found by what it does, not only by the name `lan`. The dashboard address, DNS redirect and firewall rules follow it. If it is not clear which network is yours, the installer asks, or name it with `sh -s -- --lan NAME`.
+- **Other networks with DHCP**, such as a guest network, are told to use the router for DNS too.
+- **A router that cannot run Pi-hole** (too little memory, or a kernel without process isolation) is refused before anything is changed.
+- **A USB drive** is only mentioned. Nothing on it is touched during the install.
+
+`/usr/libexec/pihole/detect` shows what was found (also in LuCI under Settings → This router). After a hardware or network change, `/usr/libexec/pihole/detect apply --again` replaces the detected settings; then run `/etc/init.d/pihole restart`. This does not change your blocklists.
+
 ### Settings
 
 `/etc/config/pihole` holds the OpenWrt-side settings. Save & Apply in LuCI applies them; after editing the file by hand, run `/etc/init.d/pihole restart`:
@@ -78,6 +90,8 @@ The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.
 | `enabled` | `1` | Pi-hole on. Off (`0`): the router's dnsmasq answers DNS, without blocking |
 | `web_port` | `8080` | Dashboard port |
 | `query_db_days` | `1` | Days of query history kept in RAM (without a USB drive) |
+| `profile` | detected | `full` or `small`, see Hardware detection above |
+| `lan_network` | detected | The main network's name in `/etc/config/network` |
 | `usb` | `0` | Blocklists and query history on a USB drive (set up in LuCI; package `pihole-usb`) |
 | `usb_history_days` | `30` | Days of query history kept on the USB drive |
 | `dnsmasq_takeover` | `1` | Move DNS from dnsmasq to Pi-hole at install |
@@ -112,7 +126,7 @@ Without LuCI: edit the `config group` sections (example in `/etc/config/pihole`)
 
 ### USB storage
 
-The router's flash has room for blocklists of about 150k domains, and the query history lives in RAM for a day. A USB drive removes both limits. In LuCI, **Services → Pi-hole → Settings → USB storage**:
+The router's flash has room for the standard blocklist (about 91,000 domains) and a few small extra ones, and the query history lives in RAM for a day. A USB drive removes both limits. In LuCI, **Services → Pi-hole → Settings → USB storage**:
 
 1. **Install USB support:** the `pihole-usb` package, with the USB storage and ext4 drivers and the formatting tool (about 1.5 MB of flash).
 2. **Erase and use for Pi-hole:** the drive is erased and formatted as ext4 (whole drive, label `pihole`), mounted at `/mnt/pihole`, and Pi-hole's blocklists (`gravity.db`, its backups and the list cache) and query history move to `/mnt/pihole/pihole`. History is kept for 30 days (`usb_history_days`). Drives holding other data are never reused: choose a drive you can erase.
