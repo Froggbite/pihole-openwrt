@@ -73,10 +73,9 @@ start_service() {
 	fi
 
 	# First start: take port 53 over from dnsmasq. Without a clear main
-	# network that does not happen, and two DNS servers cannot share the port
-	if ! /usr/libexec/pihole/apply-settings takeover; then
-		return 0
-	fi
+	# network that does not happen (3), and two DNS servers cannot share the port
+	/usr/libexec/pihole/apply-settings takeover
+	[ $? = 3 ] && return 0
 
 	# Files FTL owns: config on flash, history, logs and temp files in RAM
 	mkdir -p /etc/pihole "$RAMDIR" "$LOGDIR" /tmp/hosts

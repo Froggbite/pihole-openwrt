@@ -55,13 +55,14 @@ ftl_set() {
 }
 
 # --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole -------------------------
-# Once per install; undone when the package is removed.
+# Once per install; undone when the package is removed. Returns 3 when the
+# main network is not clear: then nothing is changed.
 apply_takeover() {
 	[ "$(opt enabled 1)" = 1 ] && [ "$(opt dnsmasq_takeover 1)" = 1 ] &&
 		[ "$(opt takeover_done 0)" != 1 ] || return 0
 	if [ -z "$MAIN" ]; then
 		logger -t pihole "The main network is not clear (possible: $(echo $(hw_lan_candidates))); DNS stays with dnsmasq. Choose one: uci set pihole.main.lan_network=NAME; uci commit pihole; /etc/init.d/pihole restart"
-		return 1
+		return 3
 	fi
 	# The old setting, so removal can restore it exactly
 	uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
@@ -72,6 +73,7 @@ apply_takeover() {
 	uci set dhcp.@dnsmasq[0].localuse=1
 	uci commit dhcp
 	restart_dnsmasq
+	return 0
 }
 
 # Not during the first boot of an image, when it is not running yet
