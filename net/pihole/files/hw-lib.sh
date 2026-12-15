@@ -67,9 +67,12 @@ hw_unsupported() {
 		echo "this firmware cannot isolate Pi-hole from the rest of the router (no kernel namespaces)"
 }
 
-# full | small. FREE_MB: free flash once the packages are installed
+# full | small. hw_profile [FREE_MB]: free flash once the packages are
+# installed. Not counted when there is a blocklist already: it is what uses
+# the flash, and it fits.
 hw_profile() {
 	local free="${1:-$(hw_flash_mb)}"
+	[ -s "$HW_ROOT/etc/pihole/gravity.db" ] && free=$HW_FULL_FLASH
 	if [ "$(hw_ram_mb)" -ge "$HW_FULL_RAM" ] && [ "${free:-0}" -ge "$HW_FULL_FLASH" ]; then
 		echo full
 	else

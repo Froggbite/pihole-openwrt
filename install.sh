@@ -7,6 +7,8 @@
 #   update      same as install; upgrades an existing Pi-hole
 #   uninstall   remove Pi-hole and give DNS back to dnsmasq
 #   -y          do not ask for confirmation
+#   --lan NAME  the main network, when the router has several and the
+#               installer cannot tell which one it is
 #
 # The packages come from a signed apk repository on this project's
 # "packages" branch. The installer adds that repository and its public key,
@@ -23,6 +25,11 @@ TESTED="mipsel_24kc"
 INDEX_URL="${PIHOLE_INDEX:-}"
 KEY_URL="${PIHOLE_KEY:-$RAW/main/keys/pihole-openwrt.pem}"
 APK_FLAGS="${PIHOLE_APK_FLAGS:-}"
+# The hardware detection, shared with the pihole package
+HW_LIB_URL="${PIHOLE_HW_LIB:-$RAW/main/net/pihole/files/hw-lib.sh}"
+# A fresh install needs about this much flash (MB); an update mostly
+# replaces files in place
+PACKAGES_MB=15 UPDATE_MB=5
 PACKAGES="pihole pihole-web pihole-ftl"
 # The LuCI page (Services → Pi-hole), when the router has LuCI
 [ -d /www/luci-static ] && PACKAGES="$PACKAGES luci-app-pihole"
@@ -30,13 +37,15 @@ PACKAGES="pihole pihole-web pihole-ftl"
 # /etc/config/pihole and /etc/config/fstab but removes the packages)
 [ "$(uci -q get pihole.main.usb 2>/dev/null)" = 1 ] && PACKAGES="$PACKAGES pihole-usb"
 
-action=install
-for arg in "$@"; do
+action=install LAN=""
+while [ $# -gt 0 ]; do
+	arg="$1"; shift
 	case "$arg" in
 		install|update) action=install ;;
 		uninstall|remove) action=uninstall ;;
 		-y|--yes) YES=1 ;;
-		*) echo "Unknown option: $arg (use install, update, uninstall, -y)" >&2; exit 1 ;;
+		--lan) LAN="$1"; [ $# -gt 0 ] && shift ;;
+		*) echo "Unknown option: $arg (use install, update, uninstall, -y, --lan NAME)" >&2; exit 1 ;;
 	esac
 done
 
@@ -57,9 +66,38 @@ confirm() {
 
 installed() { [ -x /etc/init.d/pihole ]; }
 
-lan_ip() {
-	ip="$(uci -q get network.lan.ipaddr)"
-	echo "${ip%%/*}"
+lan_ip() { hw_net_ip "$LAN"; }
+
+# download SOURCE DEST: a URL, or a local file when testing a build
+download() {
+	case "$1" in
+		/*) cp "$1" "$2" ;;
+		*) wget -qO "$2" "$1" ;;
+	esac
+}
+
+load_detection() {
+	download "$HW_LIB_URL" /tmp/pihole-hw-lib.sh && grep -q '^hw_main_network()' /tmp/pihole-hw-lib.sh ||
+		{ rm -f /tmp/pihole-hw-lib.sh; die "Could not download the hardware detection. Check the router's internet connection."; }
+	. /tmp/pihole-hw-lib.sh
+	rm -f /tmp/pihole-hw-lib.sh
+}
+
+# Sets LAN to the main network; asks only when it is not clear
+find_lan() {
+	if [ -n "$LAN" ]; then
+		[ "$(uci -q get "network.$LAN")" = interface ] || die "There is no network called '$LAN'."
+	elif ! LAN="$(hw_main_network)"; then
+		possible="$(echo $(hw_lan_candidates))"
+		warn "The main network is not clear. Possible: ${possible:-none with a fixed address and DHCP}"
+		[ -z "$YES" ] && [ -r /dev/tty ] || die "Say which one it is: add --lan NAME"
+		printf '\nWhich network do your devices use? '
+		read -r LAN </dev/tty
+		[ -n "$LAN" ] && [ "$(uci -q get "network.$LAN")" = interface ] || die "There is no network called '$LAN'."
+	else
+		return 0
+	fi
+	lan_chosen=1
 }
 
 # --- Checks ------------------------------------------------------------------
@@ -71,28 +109,44 @@ check_system() {
 	. /etc/openwrt_release
 	ARCH="$(cat /etc/apk/arch 2>/dev/null)"
 	[ -n "$ARCH" ] || die "Could not read the package architecture (/etc/apk/arch)."
-	ok "$DISTRIB_DESCRIPTION ($ARCH)"
+	model="$(cat /tmp/sysinfo/model 2>/dev/null)"
+	ok "${model:+$model, }$DISTRIB_DESCRIPTION ($ARCH)"
 	case " $TESTED " in
 		*" $ARCH "*) ;;
 		*) warn "Packages for $ARCH are built and tested in CI, but not yet on a real router."
 		   warn "Please report how it goes: https://github.com/$REPO/issues" ;;
 	esac
 
-	ram_mb=$(awk '/^MemTotal/ { print int($2 / 1024) }' /proc/meminfo)
-	if [ "$ram_mb" -lt 100 ]; then
-		warn "Only ${ram_mb} MB RAM: Pi-hole may run out of memory with large blocklists."
-	else
-		ok "${ram_mb} MB RAM"
+	load_detection
+	reasons="$(hw_unsupported)"
+	if [ -n "$reasons" ] && ! installed; then
+		die "Pi-hole cannot run on this router: $reasons. Nothing was changed."
 	fi
+	[ -z "$reasons" ] || warn "This router is below what Pi-hole needs: $reasons"
 
-	# A fresh install needs ~15 MB; an update mostly replaces files in place
-	need_mb=15
-	installed && need_mb=5
-	free_mb=$(df -m /overlay 2>/dev/null | awk 'NR == 2 { print $4 }')
+	need_mb=$PACKAGES_MB; installed && need_mb=$UPDATE_MB
+	free_mb="$(hw_flash_mb)"
 	if [ -n "$free_mb" ] && [ "$free_mb" -lt "$need_mb" ]; then
 		die "Only ${free_mb} MB free on flash; about ${need_mb} MB is needed."
 	fi
-	[ -n "$free_mb" ] && ok "${free_mb} MB free on flash"
+	if installed; then
+		ok "$(hw_ram_mb) MB RAM, ${free_mb:-?} MB free flash"
+	else
+		profile="$(hw_profile $((${free_mb:-999} - PACKAGES_MB)))"
+		ok "$(hw_ram_mb) MB RAM, ${free_mb:-?} MB free flash: $profile profile"
+		[ "$profile" = full ] || warn "Small profile: a shorter blocklist and less query history, to fit this router."
+	fi
+
+	find_lan
+	others="$(echo $(hw_other_networks "$LAN"))"
+	ok "Main network: $LAN ($(lan_ip))${others:+; also: $others}"
+
+	if [ "$(uci -q get pihole.main.usb)" != 1 ]; then
+		hw_usb_drives | while IFS="|" read -r dev name size; do
+			warn "USB drive found (${name:-$dev}, $size). Pi-hole can keep its lists and history on it:"
+			warn "LuCI → Services → Pi-hole → Settings. Nothing on it is touched now."
+		done
+	fi
 }
 
 # --- Package repository --------------------------------------------------------
@@ -100,10 +154,7 @@ add_repository() {
 	step "Adding the Pi-hole package repository"
 	# Public key: apk refuses packages whose index it does not sign
 	mkdir -p "${KEY%/*}" "${REPO_LIST%/*}"
-	case "$KEY_URL" in
-		/*) cp "$KEY_URL" "$KEY.tmp" ;;
-		*) wget -qO "$KEY.tmp" "$KEY_URL" ;;
-	esac &&
+	download "$KEY_URL" "$KEY.tmp" &&
 		grep -q 'BEGIN PUBLIC KEY' "$KEY.tmp" ||
 		{ rm -f "$KEY.tmp"; die "Could not download the signing key. Check the router's internet connection."; }
 	mv "$KEY.tmp" "$KEY"
@@ -142,6 +193,14 @@ do_install() {
 	fi
 
 	confirm "$verb Pi-hole now?" || die "Cancelled, nothing was changed."
+
+	# Chosen by hand: saved first, so the package finds it when it is set up
+	if [ -n "$lan_chosen" ]; then
+		touch /etc/config/pihole
+		uci -q get pihole.main >/dev/null || uci set pihole.main=pihole
+		uci set pihole.main.lan_network="$LAN"
+		uci commit pihole
+	fi
 
 	case "$verb" in Update) step "Updating" ;; *) step "Installing" ;; esac
 	# -u: also turns installs from downloaded files (v1.0.x) into repository ones

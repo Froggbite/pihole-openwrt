@@ -24,6 +24,8 @@ GROUPS_TOOL="${PIHOLE_GROUPS_TOOL:-/usr/libexec/pihole/groups}"
 
 # USB storage state (usb_state, usb_space, $USB_PAUSED, ...)
 . "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
+# The router's hardware and networks (hw_main_network, ...)
+. "${PIHOLE_HW_LIB:-/usr/libexec/pihole/hw-lib.sh}"
 
 NL="
 "
@@ -55,8 +57,7 @@ gravity_log() {
 
 dashboard_url() {
 	local lan
-	lan="$(uci -q get network.lan.ipaddr)"
-	lan="${lan%%/*}"
+	lan="$(hw_net_ip "$(hw_main_network)")"
 	[ -n "$lan" ] || lan=192.168.1.1
 	if [ "$(opt web_https 1)" = 1 ]; then
 		echo "https://$lan:$HTTPS_PORT/admin/"

@@ -3,17 +3,18 @@
 # privileged container, then install, upgrade, use and remove Pi-hole there
 # the way a router would (install-test-inner.sh does the checks).
 #
-#   install-test.sh IMAGE DIST SIGNED
+#   install-test.sh IMAGE DIST SIGNED [network]
 #
 #   IMAGE   e.g. openwrt/rootfs:x86_64-25.12.6
 #   DIST    folder with the x86_64 build (.apk files and packages.adb)
+#   network run network-test-inner.sh instead: renamed and extra networks
 #   SIGNED  1 when the build's index is signed with keys/pihole-openwrt.pem
 #
 # When the published repository already has x86_64 packages, the last
 # release is installed first and then upgraded to this build.
 
 set -u
-IMAGE="$1" DIST="$(cd "$2" && pwd)" SIGNED="$3"
+IMAGE="$1" DIST="$(cd "$2" && pwd)" SIGNED="$3" KIND="${4:-}"
 SRC="$(cd "$(dirname "$0")/../.." && pwd)"
 REPO="${GITHUB_REPOSITORY:-Froggbite/pihole-openwrt}"
 NAME="pihole-install-test-$$"
@@ -95,6 +96,13 @@ if [ $online -ne 1 ]; then
 	exit 1
 fi
 echo "Online: downloads.openwrt.org reachable"
+
+if [ "$KIND" = network ]; then
+	docker exec -e SIGNED="$SIGNED" "$NAME" sh /src/.github/scripts/network-test-inner.sh
+	rc=$?
+	[ $rc -eq 0 ] || ox logread | tail -n 60
+	exit $rc
+fi
 
 previous=0
 if curl -fsI "https://raw.githubusercontent.com/$REPO/packages/x86_64/packages.adb" >/dev/null; then

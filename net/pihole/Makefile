@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=14
+PKG_RELEASE:=15
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -79,6 +79,8 @@ define Package/pihole/install
 	$(INSTALL_BIN) ./files/dns-failsafe $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/apply-settings $(1)/usr/libexec/pihole/
 	$(INSTALL_DATA) ./files/usb-lib.sh $(1)/usr/libexec/pihole/
+	$(INSTALL_DATA) ./files/hw-lib.sh $(1)/usr/libexec/pihole/
+	$(INSTALL_BIN) ./files/detect $(1)/usr/libexec/pihole/
 	$(INSTALL_DATA) ./files/api-lib.sh $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/groups $(1)/usr/libexec/pihole/
 
@@ -201,9 +203,13 @@ if [ "$$(uci -q get pihole.main.takeover_done)" = 1 ]; then
 	else
 		uci -q delete dhcp.@dnsmasq[0].port
 	fi
-	uci -q del_list dhcp.lan.dhcp_option='6,0.0.0.0'
+	for net in $$(uci -q get pihole.main.dns_networks || echo lan); do
+		sect="$$(uci -q show dhcp | sed -n "s/^dhcp\.\(.*\)\.interface='$$net'\$$/\1/p" | head -n 1)"
+		[ -n "$$sect" ] && uci -q del_list "dhcp.$$sect.dhcp_option=6,0.0.0.0"
+	done
 	uci commit dhcp
 	uci -q delete pihole.main.takeover_done
+	uci -q delete pihole.main.dns_networks
 	uci -q delete pihole.main.saved_dnsmasq_port
 	uci -q delete pihole.main.failsafe_active
 	uci commit pihole

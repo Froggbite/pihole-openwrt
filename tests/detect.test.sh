@@ -64,7 +64,9 @@ for t in "250 full" "121 full" "100 full" "99 small" "57 small" "48 small"; do
 done
 ram 29; expect "32 MB router is refused" "$(lib hw_unsupported)" "only 29 MB RAM; Pi-hole needs a router with 64 MB or more"
 ram 121; flash 4; expect "little flash: small" "$(lib hw_profile)" small
-flash 20
+mkdir -p "$F/root/etc/pihole"; echo x > "$F/root/etc/pihole/gravity.db"
+expect "little flash left by an existing blocklist: full" "$(lib hw_profile)" full
+rm -r "$F/root/etc/pihole"; flash 20
 rm "$F/proc/self/ns/mnt"
 expect "no isolation is refused" "$(lib hw_unsupported | grep -c namespaces)" 1
 : > "$F/proc/self/ns/mnt"

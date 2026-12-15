@@ -390,6 +390,7 @@ info_network() {
 	json_add_object
 	json_add_string id "$net"
 	json_add_string device "$dev"
+	json_add_boolean main "$([ "$net" = "$MAIN_NET" ] && echo 1 || echo 0)"
 	json_add_string group "$(group_of network "$net")"
 	json_close_object
 }
@@ -418,6 +419,7 @@ cmd_info() {
 	json_close_array
 
 	json_add_array networks
+	MAIN_NET="$(. "${PIHOLE_HW_LIB:-/usr/libexec/pihole/hw-lib.sh}"; hw_main_network)"
 	config_load network
 	config_foreach info_network interface
 	json_close_array

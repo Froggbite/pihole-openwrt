@@ -23,6 +23,8 @@ SECCOMP_LIB=/lib/libpreload-seccomp.so
 
 # USB storage state (usb_state, $USB_DIR, ...)
 . "${PIHOLE_USB_LIB:-/usr/libexec/pihole/usb-lib.sh}"
+# The router's networks (hw_main_network)
+. "${PIHOLE_HW_LIB:-/usr/libexec/pihole/hw-lib.sh}"
 
 ftl_get() {
 	"$PROG" --config -q "$1" 2>/dev/null
@@ -67,6 +69,12 @@ start_service() {
 		# failsafe repeats this every minute in case it is interrupted
 		logger -t pihole "Pi-hole is switched off (enabled=0): handing DNS to dnsmasq"
 		/usr/libexec/pihole/apply-settings dns_owner
+		return 0
+	fi
+
+	# First start: take port 53 over from dnsmasq. Without a clear main
+	# network that does not happen, and two DNS servers cannot share the port
+	if ! /usr/libexec/pihole/apply-settings takeover; then
 		return 0
 	fi
 
@@ -185,11 +193,13 @@ start_service() {
 }
 
 service_triggers() {
+	local main
 	procd_add_reload_trigger pihole
 	# The dashboard binds to the LAN address, which appears after FTL has
 	# started at boot (and changes when the LAN is reconfigured)
-	[ "$(uci -q get pihole.main.web_lan_only)" = 0 ] ||
-		procd_add_interface_trigger "interface.*.up" lan /etc/init.d/pihole restart
+	main="$(hw_main_network)"
+	[ "$(uci -q get pihole.main.web_lan_only)" = 0 ] || [ -z "$main" ] ||
+		procd_add_interface_trigger "interface.*.up" "$main" /etc/init.d/pihole restart
 }
 
 reload_service() {

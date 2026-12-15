@@ -1,5 +1,5 @@
 #!/bin/sh
-# Applies the security options in /etc/config/pihole. Run as root by
+# Applies the DNS handover and the security options in /etc/config/pihole. Run as root by
 # /etc/init.d/pihole each time it starts, before FTL. Every step checks
 # first: when nothing changed, nothing is written and nothing is reloaded.
 # SPDX-License-Identifier: EUPL-1.2
@@ -12,6 +12,10 @@ HTTPS_PORT=8443
 DOH_LIST=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/doh.txt
 PLAIN_UPSTREAMS='["9.9.9.9", "1.1.1.1"]'
 DOH_UPSTREAMS='["127.0.0.1#5053", "127.0.0.1#5054"]'
+
+. "${PIHOLE_HW_LIB:-/usr/libexec/pihole/hw-lib.sh}"
+# The main network (normally lan), empty when it is not clear
+MAIN="$(hw_main_network)"
 
 opt() {
 	local v
@@ -50,6 +54,56 @@ ftl_set() {
 		echo "pihole: could not set $1" >&2
 }
 
+# --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole -------------------------
+# Once per install; undone when the package is removed.
+apply_takeover() {
+	[ "$(opt enabled 1)" = 1 ] && [ "$(opt dnsmasq_takeover 1)" = 1 ] &&
+		[ "$(opt takeover_done 0)" != 1 ] || return 0
+	if [ -z "$MAIN" ]; then
+		logger -t pihole "The main network is not clear (possible: $(echo $(hw_lan_candidates))); DNS stays with dnsmasq. Choose one: uci set pihole.main.lan_network=NAME; uci commit pihole; /etc/init.d/pihole restart"
+		return 1
+	fi
+	# The old setting, so removal can restore it exactly
+	uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
+	uci set pihole.main.takeover_done=1
+	uci commit pihole
+	uci set dhcp.@dnsmasq[0].port=0
+	# The router itself keeps resolving via 127.0.0.1, which is now Pi-hole
+	uci set dhcp.@dnsmasq[0].localuse=1
+	uci commit dhcp
+	restart_dnsmasq
+}
+
+# Not during the first boot of an image, when it is not running yet
+restart_dnsmasq() {
+	/etc/init.d/dnsmasq running >/dev/null 2>&1 || return 0
+	/etc/init.d/dnsmasq restart >/dev/null 2>&1
+}
+
+# --- Tell devices which DNS server to use ---------------------------------------
+# With its DNS off, dnsmasq stops naming itself as the DNS server. 0.0.0.0
+# means "this router's address on the network the device is on". Every network
+# with DHCP needs it, also one added later; a DNS option set by the user is
+# left alone. dns_networks remembers what was added, for removal.
+apply_dns_announce() {
+	local n s
+	[ "$(opt takeover_done 0)" = 1 ] || return 0
+	for n in $MAIN $(hw_other_networks "$MAIN"); do
+		s="$(hw_dhcp_section "$n")"
+		[ -n "$s" ] || continue
+		case " $(opt dns_networks) " in *" $n "*) continue ;; esac
+		case " $(uci -q get "dhcp.$s.dhcp_option") " in
+			# Added by a version that did not keep the list
+			*" 6,0.0.0.0 "*) ;;
+			*" 6,"*|*option:dns-server,*) continue ;;
+			*) uci add_list "dhcp.$s.dhcp_option=6,0.0.0.0" ;;
+		esac
+		uci add_list "pihole.main.dns_networks=$n"
+	done
+	uci commit pihole
+	commit_if_changed dhcp restart_dnsmasq
+}
+
 # --- Who answers DNS: Pi-hole, or dnsmasq while Pi-hole is off ----------------
 # dnsmasq gives up port 53 (port 0) only while Pi-hole is enabled and the
 # failsafe has not taken DNS back; otherwise it answers on its original port.
@@ -82,11 +136,16 @@ apply_dns_owner() {
 
 # --- force_dns: all LAN DNS goes to this router ------------------------------
 apply_force_dns() {
-	if [ "$(opt force_dns 1)" = 1 ]; then
+	local zone=""
+	if [ -n "$MAIN" ] && hw_has_firewall; then zone="$(hw_net_zone "$MAIN")"; fi
+	if [ "$(opt force_dns 1)" = 1 ] && [ -z "$zone" ]; then
+		# No firewall, or the network is in none of its zones
+		doh_list 1
+	elif [ "$(opt force_dns 1)" = 1 ]; then
 		# LAN clients asking any DNS server get this router's answer
 		uset firewall.pihole_dns redirect
 		uset firewall.pihole_dns.name 'Pi-hole: LAN DNS to this router'
-		uset firewall.pihole_dns.src lan
+		uset firewall.pihole_dns.src "$zone"
 		uset firewall.pihole_dns.src_dport 53
 		uset firewall.pihole_dns.proto 'tcp udp'
 		uset firewall.pihole_dns.target DNAT
@@ -94,8 +153,8 @@ apply_force_dns() {
 		# DNS over TLS cannot be redirected, only refused
 		uset firewall.pihole_dot rule
 		uset firewall.pihole_dot.name 'Pi-hole: block DNS over TLS'
-		uset firewall.pihole_dot.src lan
-		uset firewall.pihole_dot.dest wan
+		uset firewall.pihole_dot.src "$zone"
+		uset firewall.pihole_dot.dest "$(hw_wan_zone)"
 		uset firewall.pihole_dot.dest_port 853
 		uset firewall.pihole_dot.proto 'tcp udp'
 		uset firewall.pihole_dot.target REJECT
@@ -184,38 +243,40 @@ apply_dnssec() {
 
 # --- Dashboard: LAN only, HTTPS ------------------------------------------------
 # FTL starts before the network, so the LAN address may not exist yet: the
-# ports are optional ("o") and pihole.init restarts FTL when lan comes up.
+# ports are optional ("o") and pihole.init restarts FTL when the LAN comes up.
 apply_web() {
-	local port lan https ports
+	local port lan="" https ports local6
 	port="$(opt web_port 8080)"
 	https="$(opt web_https 1)"
-	lan="$(uci -q get network.lan.ipaddr)"
-	lan="${lan%%/*}"
+	[ -n "$MAIN" ] && lan="$(hw_net_ip "$MAIN")"
+	hw_has_ipv6 && local6=1
 
 	if [ "$(opt web_lan_only 1)" = 1 ] && [ -n "$lan" ]; then
 		if [ "$https" = 1 ]; then
 			# 8080 redirects to the first TLS port; the CLI keeps plain
 			# HTTP on localhost
-			ports="$lan:${port}or,$lan:${HTTPS_PORT}os,127.0.0.1:${port}o,[::1]:${port}o"
+			ports="$lan:${port}or,$lan:${HTTPS_PORT}os,127.0.0.1:${port}o${local6:+,[::1]:${port}o}"
 		else
-			ports="$lan:${port}o,127.0.0.1:${port}o,[::1]:${port}o"
+			ports="$lan:${port}o,127.0.0.1:${port}o${local6:+,[::1]:${port}o}"
 		fi
 	elif [ "$https" = 1 ]; then
-		ports="${port}or,${HTTPS_PORT}os,[::]:${port}or,[::]:${HTTPS_PORT}os"
+		ports="${port}or,${HTTPS_PORT}os${local6:+,[::]:${port}or,[::]:${HTTPS_PORT}os}"
 	else
-		ports="${port}o,[::]:${port}o"
+		ports="${port}o${local6:+,[::]:${port}o}"
 	fi
 	ftl_set webserver.port "$ports"
 }
 
 case "${1:-all}" in
 	all)
+		apply_takeover
+		apply_dns_announce
 		apply_dns_owner
 		apply_force_dns
 		apply_encrypted_dns
 		apply_dnssec
 		apply_web
 		;;
-	*) "apply_$1" ;;
+	*) "apply_$1"; exit ;;
 esac
 exit 0

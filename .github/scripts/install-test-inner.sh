@@ -7,6 +7,8 @@
 
 INSTALL="sh /src/install.sh -y"
 TEST_DOMAIN=ci-blocked.example
+# This checkout's hardware detection, not the one on main
+export PIHOLE_HW_LIB=/src/net/pihole/files/hw-lib.sh
 FLAGS=""; [ "$SIGNED" = 1 ] || FLAGS="--allow-untrusted"
 fails=0
 
@@ -155,6 +157,7 @@ if [ "$PREVIOUS" = 1 ]; then
 	check "$TEST_DOMAIN still blocked" blocked "$TEST_DOMAIN"
 	check "device group still saved" sh -c '[ "$(uci -q get pihole.ci.name)" = CI ]'
 	check "device group still in Pi-hole" group_in_pihole
+	check "detected settings filled in" sh -c '[ "$(uci -q get pihole.main.lan_network) $(uci -q get pihole.main.profile)" = "lan full" ]'
 	check "edited init script replaced" sh -c '[ ! -e /etc/init.d/pihole.apk-new ] && ! grep -q "edited on the router" /etc/init.d/pihole'
 	check "edited copy kept as .local-edit" grep -q "edited on the router" /etc/init.d/pihole.local-edit
 else

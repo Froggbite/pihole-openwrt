@@ -63,7 +63,7 @@ function presetGroup(kind, ids, networks) {
 	}
 	else if (kind == 'guest') {
 		g.name = _('Guests');
-		const guest = (networks || []).filter(n => n.id != 'lan' && !n.group)[0];
+		const guest = (networks || []).filter(n => !n.main && !n.group)[0];
 		if (guest) g.network = [ guest.id ];
 	}
 	else
@@ -184,7 +184,7 @@ return view.extend({
 				E('td', _('Whole network: %s').format(n.id)),
 				E('td', { 'class': 'ph-muted' }, n.device),
 				E('td', { 'class': 'ph-muted' }, taken ? _('in %s').format(taken)
-					: (n.id == 'lan' ? _('all devices on your main network') : ''))
+					: (n.main ? _('all devices on your main network') : ''))
 			]));
 		}
 
@@ -331,7 +331,7 @@ return view.extend({
 			[ 'blank', _('Empty group') ]
 		];
 		// Guest only when there is a network besides the main LAN
-		if (this.networks.some(n => n.id != 'lan'))
+		if (this.networks.some(n => !n.main))
 			kinds.splice(2, 0, [ 'guest', _('Guest network: normal blocking for a whole network') ]);
 		const kind = E('select', { 'class': 'cbi-input-select' }, kinds.map(k => E('option', { 'value': k[0] }, k[1])));
 

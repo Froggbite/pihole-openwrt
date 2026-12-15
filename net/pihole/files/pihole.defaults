@@ -4,6 +4,8 @@
 # Every step checks first, so running it again changes nothing.
 
 FTL=/usr/bin/pihole-FTL
+DETECT=/usr/libexec/pihole/detect
+HW_LIB=/usr/libexec/pihole/hw-lib.sh
 
 ftl_get() { "$FTL" --config -q "$1" 2>/dev/null; }
 ftl_set() { [ "$(ftl_get "$1")" = "$2" ] || "$FTL" --config "$1" "$2" >/dev/null; }
@@ -13,7 +15,7 @@ ftl_set() { [ "$(ftl_get "$1")" = "$2" ] || "$FTL" --config "$1" "$2" >/dev/null
 # installs ours as pihole.apk-new. Add the options it lacks, with defaults.
 touch /etc/config/pihole
 uci -q get pihole.main >/dev/null || uci set pihole.main=pihole
-for opt in enabled=1 web_port=8080 query_db_days=1 dnsmasq_takeover=1 failsafe=1 \
+for opt in enabled=1 web_port=8080 dnsmasq_takeover=1 failsafe=1 \
 	force_dns=1 encrypted_dns=1 dnssec=1 web_lan_only=1 web_https=1 update_notice=1 seccomp=1; do
 	uci -q get "pihole.main.${opt%%=*}" >/dev/null || uci set "pihole.main.$opt"
 done
@@ -30,26 +32,25 @@ if ! "$FTL" version >/dev/null 2>&1; then
 	exit 0
 fi
 
-# --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole ---------------------
-# Not while the DNS failsafe has given port 53 back to dnsmasq on purpose:
-# it hands DNS back to Pi-hole itself once Pi-hole answers again.
-if [ "$(uci -q get pihole.main.dnsmasq_takeover)" = 1 ] &&
-	[ "$(uci -q get pihole.main.failsafe_active)" != 1 ] &&
-	[ "$(uci -q get dhcp.@dnsmasq[0].port)" != 0 ]; then
-	# Remember the old setting so removal can restore it exactly (only the
-	# first time: after that, dnsmasq's port is not the original one)
-	[ "$(uci -q get pihole.main.takeover_done)" = 1 ] ||
-		uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
-	uci set dhcp.@dnsmasq[0].port='0'
-	# The router itself keeps resolving via 127.0.0.1, which is now Pi-hole
-	uci set dhcp.@dnsmasq[0].localuse='1'
-	# With its DNS off, dnsmasq stops advertising itself as the DNS server.
-	# 0.0.0.0 means "this router's address on the interface the client is on".
-	uci -q del_list dhcp.lan.dhcp_option='6,0.0.0.0'
-	uci add_list dhcp.lan.dhcp_option='6,0.0.0.0'
-	uci set pihole.main.takeover_done='1'
-	uci commit dhcp
-	uci commit pihole
+# --- Hardware and network -----------------------------------------------------
+# Detected once; only fills in settings that are missing (profile,
+# lan_network, query_db_days)
+"$DETECT" apply
+
+# A router that cannot run Pi-hole, or whose main network is not clear: do
+# not take DNS over. Never for a Pi-hole that is already in use.
+if [ "$(uci -q get pihole.main.takeover_done)" != 1 ]; then
+	why="$(. "$HW_LIB"; hw_unsupported)"
+	if [ -n "$why" ]; then
+		msg="Pi-hole stays switched off and DNS is left as it was: $why"
+		uci set pihole.main.enabled=0
+		uci commit pihole
+		echo "$msg" >&2
+		logger -t pihole "$msg"
+	fi
+	# Port 53 goes from dnsmasq to Pi-hole (logs why if it cannot)
+	/usr/libexec/pihole/apply-settings takeover ||
+		echo "DNS is left as it was. Run /usr/libexec/pihole/detect to see why." >&2
 fi
 
 # --- Pi-hole settings ---------------------------------------------------------
@@ -81,12 +82,15 @@ if [ -n "$first_install" ]; then
 	ftl_set dns.queryLogging false
 
 	# Default blocklists, imported by gravity on its first run:
-	# StevenBlack (~150k ads and trackers) and, with force_dns, public
+	# StevenBlack (~90k ads and trackers), or the shorter OISD small (~70k)
+	# in the small profile; and, with force_dns, public
 	# encrypted-DNS servers (~3.6k), so browsers fall back to the router.
 	# Later changes to force_dns are applied by apply-settings.
 	if [ ! -s /etc/pihole/gravity.db ] && [ ! -s /etc/pihole/adlists.list ]; then
-		echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" \
-			> /etc/pihole/adlists.list
+		case "$(uci -q get pihole.main.profile)" in
+			small) echo "https://small.oisd.nl" ;;
+			*) echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" ;;
+		esac > /etc/pihole/adlists.list
 		[ "$(uci -q get pihole.main.force_dns)" = 0 ] ||
 			echo "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/doh.txt" \
 				>> /etc/pihole/adlists.list
