@@ -8,7 +8,7 @@
 # repository (see check_repository), not from Pi-hole's GitHub releases.
 
 if [[ "$(id -u)" -eq 0 ]]; then
-    exec /usr/libexec/pihole/as-pihole /opt/pihole/updatecheck.sh "$@"
+    exec /usr/libexec/pihole-ftl/as-pihole /opt/pihole/updatecheck.sh "$@"
 fi
 
 cd / || exit 1

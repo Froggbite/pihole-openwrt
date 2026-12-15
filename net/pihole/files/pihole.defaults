@@ -20,6 +20,16 @@ done
 uci commit pihole
 rm -f /etc/config/pihole.apk-new
 
+# --- Does the engine run on this CPU? ---------------------------------------
+# One pihole-ftl serves several CPU families, so apk cannot refuse a wrong
+# one. If it does not start, leave DNS with dnsmasq instead of taking it over.
+if ! "$FTL" version >/dev/null 2>&1; then
+	msg="pihole-FTL does not run on this router ($(cat /etc/apk/arch 2>/dev/null)); DNS is left as it was. Please report this."
+	echo "$msg" >&2
+	logger -t pihole "$msg"
+	exit 0
+fi
+
 # --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole ---------------------
 # Not while the DNS failsafe has given port 53 back to dnsmasq on purpose:
 # it hands DNS back to Pi-hole itself once Pi-hole answers again.

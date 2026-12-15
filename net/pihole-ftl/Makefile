@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole-ftl
 PKG_VERSION:=6.9
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 
 PKG_SOURCE:=FTL-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/FTL/tar.gz/v$(PKG_VERSION)?
@@ -52,13 +52,22 @@ CMAKE_OPTIONS += \
 	-DUSE_CONNTRACK=OFF \
 	-DUSE_MBED_TLS=ON
 
+# PKGARCH all: one engine serves several package architectures
+# (.github/engines), so apk may install it on any of them; the repository
+# folder decides which router gets which engine.
+# PROVIDES: raised when the pihole package needs something new from this one
+# (2: the as-pihole helper), so upgrading pihole alone upgrades this too.
+# procd-seccomp: only for engines whose CPU has a recorded list of system
+# calls (net/pihole/files/seccomp).
 define Package/pihole-ftl
   SECTION:=net
   CATEGORY:=Network
   SUBMENU:=IP Addresses and Names
   TITLE:=Pi-hole FTL: DNS engine, database and web/API server
   URL:=https://github.com/pi-hole/FTL
-  DEPENDS:=+libgmp +libnettle +libidn2 +libmbedtls
+  DEPENDS:=+libgmp +libnettle +libidn2 +libmbedtls +TARGET_x86_64:procd-seccomp
+  PKGARCH:=all
+  PROVIDES:=pihole-engine-2
   USERID:=pihole:pihole
 endef
 
@@ -73,9 +82,12 @@ define Build/Prepare
 	$(call Build/Prepare/Default)
 	$(INSTALL_DIR) $(PKG_BUILD_DIR)/.hostbin
 	$(INSTALL_BIN) ./files/xxd $(PKG_BUILD_DIR)/.hostbin/xxd
+	$(CP) ./src/as-pihole.c $(PKG_BUILD_DIR)/
 endef
 
 define Build/Compile
+	$(TARGET_CC) $(TARGET_CPPFLAGS) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -s \
+		-o $(PKG_BUILD_DIR)/as-pihole $(PKG_BUILD_DIR)/as-pihole.c
 	$(call Build/Compile/Default,pihole-FTL)
 	# Strip, then re-append the self-checksum exactly as FTL's own
 	# POST_BUILD step does: the text "sha256sum" plus 32 raw digest bytes.
@@ -93,6 +105,9 @@ endef
 define Package/pihole-ftl/install
 	$(INSTALL_DIR) $(1)/usr/bin
 	$(INSTALL_BIN) $(CMAKE_BINARY_DIR)/pihole-FTL.stripped $(1)/usr/bin/pihole-FTL
+	# Runs Pi-hole's scripts as the pihole user (used by the pihole package)
+	$(INSTALL_DIR) $(1)/usr/libexec/pihole-ftl
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/as-pihole $(1)/usr/libexec/pihole-ftl/
 endef
 
 $(eval $(call BuildPackage,pihole-ftl))

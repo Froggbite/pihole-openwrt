@@ -7,7 +7,7 @@ index 6fb6cae..2b5f133 100755
  as_pihole() {
      if [[ "${EUID}" -eq 0 ]]; then
 -        setpriv --reuid=pihole --regid=pihole --init-groups -- "$@"
-+        /usr/libexec/pihole/as-pihole "$@"
++        /usr/libexec/pihole-ftl/as-pihole "$@"
      else
          "$@"
      fi
@@ -20,7 +20,7 @@ index b17d7c7..3a593b8 100755
  if [[ "${EUID}" -eq 0 ]]; then
    chown pihole:pihole /etc/pihole
 -  exec setpriv --reuid=pihole --regid=pihole --init-groups -- bash "$0" "$@" </dev/null
-+  exec /usr/libexec/pihole/as-pihole bash "$0" "$@" </dev/null
++  exec /usr/libexec/pihole-ftl/as-pihole bash "$0" "$@" </dev/null
  fi
  
  PI_HOLE_SCRIPT_DIR="/opt/pihole"

@@ -85,7 +85,7 @@ if [ -n "$OPENWRT_REPOS" ]; then
 	for r in $OPENWRT_REPOS; do set -- "$@" -X "$r"; done
 	trust=""; [ "$SIGNED" = 1 ] || trust="--allow-untrusted"
 	out="$(apk_root $trust "$@" -X "$DIST/packages.adb" update 2>&1 && \
-		apk_root $trust "$@" -X "$DIST/packages.adb" add --simulate $PACKAGES 2>&1)"; rc=$?
+		apk_root $trust "$@" -X "$DIST/packages.adb" add --simulate ${INSTALL_PACKAGES:-$PACKAGES} 2>&1)"; rc=$?
 	echo "$out" | tail -n 25 | sed 's/^/  apk: /'
 	[ $rc -eq 0 ] || fail "The packages do not install together with OpenWrt's packages (exit $rc)"
 	ok "dependencies resolve against OpenWrt's repositories"

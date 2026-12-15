@@ -29,12 +29,12 @@ OpenWrt packages that run [Pi-hole](https://pi-hole.net) v6 directly on a router
 
 ## Build
 
-GitHub Actions builds the packages on every push, for every CPU family (see [.github/workflows/build.yml](.github/workflows/build.yml)):
+GitHub Actions builds and tests the packages on every push (see [.github/workflows/build.yml](.github/workflows/build.yml)):
 
-- **Checks:** the scripts' tests on OpenWrt's own tools, in an OpenWrt container.
-- **Build:** one job per CPU family with the OpenWrt SDK; each build's files, signature and dependencies are checked against OpenWrt's repositories for that family.
+- **Checks:** the scripts' tests on OpenWrt's own tools, in an OpenWrt container. A package whose files changed since the last release must have a new `PKG_RELEASE`, or routers would never be offered it.
+- **Build:** the packages all routers share, and one engine per group of compatible CPUs (see [CPU families](#cpu-families)), with the OpenWrt SDK. Each part is cached under a fingerprint of its files and only rebuilt when they change. The parts are then combined and signed, and files, signature and dependencies are checked for every architecture against its own OpenWrt repositories.
 - **Install test:** OpenWrt is booted in a container (procd, netifd, dnsmasq, firewall, rpcd), and the x86_64 build is installed there the way a router would: the last release first, then an upgrade to the new build. It checks that Pi-hole answers DNS from its jail as the `pihole` user, blocks a denied domain, serves the dashboard and LuCI status, keeps settings and device groups through the upgrade, hands DNS to dnsmasq when stopped (failsafe) or switched off, and gives DNS back on uninstall. It runs with the seccomp filter enforced, then records the system calls in trace mode and fails if one is missing from the x86_64 list.
-- **Release** (a `v*` tag): reuses `main`'s build of the same commit when it passed all of the above, attaches one archive per CPU family (`pihole-openwrt-<tag>-<arch>.tar.gz`, with `SHA256SUMS`), and replaces the apk repository on the `packages` branch, which only ever holds the newest release.
+- **Release** (a `v*` tag): reuses `main`'s build of the same commit when it passed all of the above, attaches one archive per engine (`pihole-openwrt-<tag>-<engine>.tar.gz`, with `SHA256SUMS`; the release notes say which architecture needs which), and replaces the apk repository on the `packages` branch, which only ever holds the newest release.
 
 To build locally with an OpenWrt 25.12.6 SDK (`ramips/mt7621`), add this repo as a feed:
 
@@ -138,9 +138,14 @@ Removing the packages gives DNS back to dnsmasq and removes the cron jobs. `/etc
 
 ## CPU families
 
-Packages are built for every package architecture of OpenWrt 25.12 (35 of them, from `aarch64_cortex-a53` to `x86_64`); the installer picks the right one from `/etc/apk/arch`. The list is read from OpenWrt's download server on each build, so new families are added automatically. Families that cannot be built are listed in [.github/arch-skip](.github/arch-skip) with the reason (none at the moment). USB storage (`pihole-usb`) is built wherever the family's kernel has USB storage support: all except `arm_cortex-a7_vfpv4` (Microchip SAMA7). The old ARMv5 families (`arm_arm926ej-s`, `arm_xscale`, `armeb_xscale`, `arm_fa526`) need a small FTL patch, because their atomic operations go through the Linux kernel's helper.
+The packages work on every package architecture of OpenWrt 25.12 (35 of them, from `aarch64_cortex-a53` to `x86_64`). `pihole`, `pihole-web`, `pihole-usb` and `luci-app-pihole` are the same files for all routers. Only the engine, `pihole-ftl`, is machine code, so it is built for 18 groups of compatible CPUs; [.github/engines](.github/engines) lists which architecture uses which. Each architecture has its own folder in the repository with the right engine in it, and the installer picks the folder from `/etc/apk/arch`.
 
-Tested on a real router: **`mipsel_24kc`** (Linksys EA6350 v4). Every other family is compiled and its packages are checked in CI, and `x86_64` is also installed and used in the install test, but none has run on real hardware yet. The installer says so on those routers. Please [open an issue](https://github.com/Froggbite/pihole-openwrt/issues) with how it went on yours.
+- **Checked for each architecture:** whenever an engine is built, CI installs it with that architecture's own OpenWrt libraries and runs it under QEMU emulation of such a CPU. If the engine still cannot run on your router, the install says so and leaves DNS with dnsmasq.
+- **New architectures:** the list is read from OpenWrt's download server on each build. One that is in no group stops the build until it is added.
+- **USB storage:** `pihole-usb` cannot be installed on `arm_cortex-a7_vfpv4` (Microchip SAMA7), whose kernel has no USB storage support.
+- **ARMv4 and ARMv5:** these need a small FTL patch, because their atomic operations go through the Linux kernel's helper.
+
+Tested on a real router: **`mipsel_24kc`** (Linksys EA6350 v4). `x86_64` is also installed and used in the install test, but no other family has run on real hardware yet. The installer says so on those routers. Please [open an issue](https://github.com/Froggbite/pihole-openwrt/issues) with how it went on yours.
 
 Pi-hole needs about 15 MB of free flash and 128 MB of RAM (see [INSTALL.md](INSTALL.md)), so many small routers cannot run it yet, whatever their CPU.
 
@@ -153,5 +158,4 @@ Not yet confirmed on hardware:
 1. **v1.3.0:** the LuCI page, switching Pi-hole off and on (`enabled`), and the DNS redirect over IPv6.
 2. **Firmware upgrades:** `sysupgrade -l | grep -E 'pihole|apk'` shows what would be kept. A real upgrade has not been tried.
 3. **`pihole -t`:** uses `grep --line-buffered`, which BusyBox lacks.
-4. **`pihole allow`, `deny` and `-q`:** they use the API through `dig`, which OpenWrt does not include. Use the dashboard instead.
-5. **Memory:** check `free` after the blocklist download.
+4. **Memory:** check `free` after the blocklist download.

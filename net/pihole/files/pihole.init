@@ -18,7 +18,7 @@ FAILSAFE_PORT=5354
 # Written by "/etc/init.d/pihole trace" (on flash, so it survives a restart)
 SECCOMP_TRACE=/etc/pihole/seccomp-trace.json
 # The system calls FTL may make (only for CPU families with a recorded list)
-SECCOMP_FILTER=/etc/seccomp/pihole-ftl.json
+SECCOMP_FILTER="/usr/share/pihole/seccomp/$(head -n 1 /etc/apk/arch 2>/dev/null).json"
 SECCOMP_LIB=/lib/libpreload-seccomp.so
 
 # USB storage state (usb_state, $USB_DIR, ...)

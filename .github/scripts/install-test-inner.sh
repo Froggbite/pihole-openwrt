@@ -115,6 +115,21 @@ if [ "$PREVIOUS" = 1 ]; then
 	echo '# edited on the router' >> /etc/init.d/pihole
 fi
 
+if [ "$PREVIOUS" = 1 ]; then
+	# "apk upgrade pihole" alone must bring a matching engine package: pihole
+	# needs its helper. Only simulated; the installer does the upgrade below.
+	step "apk upgrade pihole, without naming the other packages"
+	echo /repo/packages.adb > /etc/apk/repositories.d/pihole.list
+	apk update $FLAGS >/dev/null 2>&1
+	ftlmk=/src/net/pihole-ftl/Makefile
+	ftl="$(sed -n 's/^PKG_VERSION:=//p' $ftlmk)-r$(sed -n 's/^PKG_RELEASE:=//p' $ftlmk)"
+	engine_follows() {
+		apk list --installed pihole-ftl 2>/dev/null | grep -q "^pihole-ftl-$ftl " && return 0
+		apk upgrade $FLAGS --simulate pihole > /tmp/sim.out 2>&1; grep -q "pihole-ftl (.*-> $ftl)" /tmp/sim.out || { cat /tmp/sim.out; return 1; }
+	}
+	check "pihole-ftl $ftl comes along" engine_follows
+fi
+
 step "Install this build"
 if PIHOLE_INDEX=/repo/packages.adb PIHOLE_KEY=/src/keys/pihole-openwrt.pem PIHOLE_APK_FLAGS="$FLAGS" $INSTALL; then
 	pass "installer"

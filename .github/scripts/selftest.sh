@@ -103,6 +103,51 @@ expect "then passes" "$?" 0
 bash "$DIR/seccomp-check.sh" "$T/sc/empty.json" "$T/sc/list.json" >/dev/null 2>&1
 expect "empty recording is an error" "$?" 2
 
+
+echo "== engine groups, build plan, assembling"
+R="$T/repo"; git clone -q "$DIR/../.." "$R" 2>/dev/null
+git -C "$R" config user.name test; git -C "$R" config user.email test@example.invalid
+all="$(cd "$R" && for e in $(bash "$DIR/engines.sh" list); do bash "$DIR/engines.sh" members "$e"; done)"
+matrix() { jq -Rcs 'split("\n") | map(select(. != "") | {pkg_arch: .})'; }
+plan() { (cd "$R" && bash "$DIR/build-plan.sh" 25.12.6); }
+fp() { (cd "$R" && bash "$DIR/fingerprint.sh" "$1" "${2:-25.12.6}"); }
+expect "each architecture is in one group" "$(sort <<<"$all" | uniq -d)" ""
+out="$(matrix <<<"$all" | plan)"
+expect "plan: shared packages and one part per engine" "$(jq length <<<"$out")" "$(( $(cd "$R" && bash "$DIR/engines.sh" list | wc -l) + 1 ))"
+expect "plan: fingerprints are set" "$(jq -r '.[].fingerprint' <<<"$out" | grep -cE '^[0-9a-f]{32}$')" "$(jq length <<<"$out")"
+out="$(printf '%s\nnew_arch\n' "$all" | matrix | plan 2>&1)"
+expect "plan: unknown architecture fails" "$? $out" "1 In no engine group, add to .github/engines: new_arch"
+out="$(sed '/^riscv64_generic$/d' <<<"$all" | matrix | plan 2>&1)"
+expect "plan: group without a target fails" "$? ${out##*: }" "1 riscv64_generic"
+e0="$(fp x86_64)" s0="$(fp shared)"
+expect "fingerprint: OpenWrt version counts" "$([ "$(fp x86_64 25.12.7)" != "$e0" ] && echo changed)" changed
+echo "# test" >> "$R/net/pihole/Makefile"; git -C "$R" commit -qam "pihole only"
+expect "fingerprint: a pihole change keeps the engine" "$(fp x86_64)" "$e0"
+expect "fingerprint: a pihole change rebuilds shared" "$([ "$(fp shared)" != "$s0" ] && echo changed)" changed
+s1="$(fp shared)"
+echo "# test" >> "$R/net/pihole-ftl/Makefile"; git -C "$R" commit -qam "engine only"
+expect "fingerprint: an engine change rebuilds it" "$([ "$(fp x86_64)" != "$e0" ] && echo changed)" changed
+expect "fingerprint: an engine change keeps shared" "$(fp shared)" "$s1"
+
+mkdir -p "$T/parts"
+for p in shared $(cd "$R" && bash "$DIR/engines.sh" list); do
+	mkdir -p "$T/parts/$p"; echo "$p" > "$T/parts/$p/$([ $p = shared ] && echo pihole || echo pihole-ftl)-1.apk"; fp "$p" > "$T/parts/$p/FINGERPRINT"
+done
+(cd "$R" && INDEX=0 bash "$DIR/assemble.sh" "$T/parts" "$T/out" 25.12.6) >/dev/null
+expect "assemble: each folder has its own engine" "$(cat "$T/out/arm_fa526/pihole-ftl-1.apk") $(cat "$T/out/arm_fa526/pihole-1.apk")" "arm_fa526 shared"
+echo outdated > "$T/parts/x86_64/FINGERPRINT"
+(cd "$R" && INDEX=0 bash "$DIR/assemble.sh" "$T/parts" "$T/out2" 25.12.6) >/dev/null
+expect "assemble: an outdated engine is refused" "$?" 1
+
+echo "== check-versions.sh"
+git -C "$R" tag v90.0.0
+echo "# test" >> "$R/net/pihole-ftl/Makefile"; git -C "$R" commit -qam "no bump"
+(cd "$R" && bash "$DIR/check-versions.sh" v90.0.0) >/dev/null
+expect "changed without a new version fails" "$?" 1
+sed -i 's/^PKG_RELEASE:=.*/PKG_RELEASE:=999/' "$R/net/pihole-ftl/Makefile"; git -C "$R" commit -qam "bump"
+(cd "$R" && bash "$DIR/check-versions.sh" v90.0.0) >/dev/null
+expect "changed with a new version passes" "$?" 0
+
 echo
 [ $fails -eq 0 ] && echo "CI script tests passed" || echo "CI script tests: $fails FAILED"
 [ $fails -eq 0 ]

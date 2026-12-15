@@ -2,7 +2,7 @@ name: Build packages
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'test/**'] # test/**: try CI changes, never published
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -10,6 +10,13 @@ on:
       reuse_sha:
         description: "Test only: verify main's build of this commit as a release would (never publishes)"
         required: false
+      rebuild:
+        description: "Rebuild everything, ignoring the cache"
+        type: boolean
+        default: false
+
+env:
+  OPENWRT: 25.12.6
 
 permissions:
   contents: write # attach packages to releases on tags
@@ -21,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags, to compare package versions
 
       - name: LuCI JavaScript and JSON parse
         run: |
@@ -40,140 +49,151 @@ jobs:
       - name: CI script tests (build matrix, publishing)
         run: bash .github/scripts/selftest.sh
 
+      - name: Changed packages have a new version
+        run: bash .github/scripts/check-versions.sh
+
       - name: Scripts on OpenWrt 25.12.6 (real uci, jshn, jsonfilter)
         run: |
           docker run --rm -v "$PWD:/src:ro" --entrypoint /bin/sh \
             openwrt/rootfs:x86_64-25.12.6 /src/tests/run.sh
 
 
-  # Every package architecture OpenWrt 25.12.6 has (from its download
-  # server), minus those listed in .github/arch-skip
-  archs:
-    name: Architectures
+  # What to build: the packages all routers share, and one engine
+  # (pihole-ftl) per group of compatible CPUs (.github/engines). A release
+  # takes main's finished packages for the same commit instead.
+  plan:
+    name: Plan
     runs-on: ubuntu-latest
     outputs:
-      include: ${{ steps.list.outputs.include }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: List architectures
-        id: list
-        run: |
-          include="$(bash .github/scripts/arch-matrix.sh 25.12.6 .github/arch-skip 2>skipped.txt)" || { cat skipped.txt; exit 1; }
-          echo "include=$include" >> "$GITHUB_OUTPUT"
-          echo "$(jq length <<<"$include") architectures"
-          { echo "### Architectures: $(jq length <<<"$include")"; jq -r '.[] | "- \(.pkg_arch) (\(.target))"' <<<"$include"
-            if [ -s skipped.txt ]; then echo; echo "### Skipped"; sed "s/^/- /" skipped.txt; fi; } >> "$GITHUB_STEP_SUMMARY"
-          cat skipped.txt
-
-  build:
-    name: Build for ${{ matrix.arch }}
-    needs: [checks, archs]
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      max-parallel: 20
-      matrix:
-        include: ${{ fromJSON(needs.archs.outputs.include) }}
-
+      parts: ${{ steps.plan.outputs.parts }}
+      reused: ${{ steps.reuse.outputs.reused }}
     env:
-      ARTIFACT: pihole-${{ matrix.arch }}
-      # pihole-usb needs USB storage in the target's kernel (not every family has a target with it)
-      PACKAGES: ${{ matrix.usb && 'pihole-ftl pihole-web pihole pihole-usb luci-app-pihole' || 'pihole-ftl pihole-web pihole luci-app-pihole' }}
-      PKG_ARCH: ${{ matrix.pkg_arch }}
       GH_TOKEN: ${{ github.token }}
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
       # Test only (Actions → Build packages → Run workflow): take the build of
       # main for this commit as a release would, then verify it. Never publishes.
       REUSE_SHA: ${{ github.event.inputs.reuse_sha }}
-
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # tags and main, for the release checks
 
-      # Tag is vX.Y.Z, on main; only the highest tag becomes the latest
       - name: Release checks
-        id: guards
         if: env.IS_TAG == 'true'
-        run: |
-          if ! out="$(bash .github/scripts/release-guards.sh "$GITHUB_REF_NAME")"; then echo "$out"; exit 1; fi
-          echo "$out"
-          grep -E '^latest=(true|false)$' <<<"$out" >> "$GITHUB_OUTPUT"
+        run: bash .github/scripts/release-guards.sh "$GITHUB_REF_NAME"
 
-      # A release reuses main's finished build of the same commit instead of
-      # compiling it again (saves about 11 minutes); any doubt -> build
-      - name: Reuse main's build of this commit
+      - name: Plan the build
+        id: plan
+        run: |
+          bash .github/scripts/arch-matrix.sh "$OPENWRT" .github/arch-skip > architectures.json 2>skipped.txt || { cat skipped.txt; exit 1; }
+          parts="$(bash .github/scripts/build-plan.sh "$OPENWRT" < architectures.json)"
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
+          { echo "### $(jq length architectures.json) architectures, $(bash .github/scripts/engines.sh list | wc -l) engines"
+            for e in $(bash .github/scripts/engines.sh list); do echo "- $(echo $(bash .github/scripts/engines.sh members "$e"))"; done
+            if [ -s skipped.txt ]; then echo; echo "### Skipped"; sed "s/^/- /" skipped.txt; fi; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: architectures
+          path: architectures.json
+
+      # Any doubt about main's build -> build again
+      - name: Reuse main's packages of this commit
         id: reuse
         if: env.IS_TAG == 'true' || env.REUSE_SHA != ''
         run: |
           sha="${REUSE_SHA:-$(git rev-parse "$GITHUB_REF_NAME^{commit}")}"
-          if out="$(bash .github/scripts/find-main-build.sh "$sha" "$ARTIFACT" dist)"; then
-            echo "$out"; echo "reused=true" >> "$GITHUB_OUTPUT"
+          if bash .github/scripts/find-main-build.sh "$sha" packages repo; then
+            echo "reused=true" >> "$GITHUB_OUTPUT"
           else
-            echo "$out"; echo "Building instead."; echo "reused=false" >> "$GITHUB_OUTPUT"
+            echo "Building instead."
           fi
 
-      # Releases are installed from a signed repository: never build one
-      # without the key (pull requests and other branches build unsigned)
-      - name: Check the signing key
-        if: env.IS_TAG == 'true' && steps.reuse.outputs.reused != 'true'
-        env:
-          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
-        run: |
-          [ -n "$APK_SIGNING_KEY" ] || {
-            echo "::error::The APK_SIGNING_KEY secret is not set; releases must be signed."
-            exit 1
-          }
+      - uses: actions/upload-artifact@v7
+        if: steps.reuse.outputs.reused == 'true'
+        with:
+          name: packages
+          path: repo/
+
+  # Each part is cached under a fingerprint of the files it is made from, so
+  # an engine is only compiled when it changed. "Rebuild all" in Run workflow
+  # ignores the cache. Pull requests cannot write caches that main reads.
+  build:
+    name: Build ${{ matrix.part }}
+    needs: [checks, plan]
+    if: needs.plan.outputs.reused != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.parts) }}
+    env:
+      PACKAGES: ${{ matrix.packages }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Unchanged since an earlier build?
+        id: cache
+        if: github.event.inputs.rebuild != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: part
+          key: part-${{ matrix.part }}-${{ matrix.fingerprint }}
 
       - name: Build with the OpenWrt SDK
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: openwrt/gh-action-sdk@main
         env:
-          ARCH: ${{ matrix.arch }}
+          ARCH: ${{ matrix.sdk }}
           FEEDNAME: pihole
           # Patches are exported with git, not quilt; their headers differ
           NO_REFRESH_CHECK: 1
           BUILD_LOG: 1
           V: s
-          # Build the repository index (packages.adb), signed with this key
-          INDEX: 1
-          PRIVATE_KEY: ${{ secrets.APK_SIGNING_KEY }}
 
       - name: Collect packages
-        if: steps.reuse.outputs.reused != 'true'
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p dist
-          # Only this feed's packages and index; the SDK also leaves built
-          # dependencies under bin/packages
-          dir="$(dirname "$(find bin/packages -path '*/pihole/pihole-[0-9]*.apk' | head -n 1)")"
-          [ "$(basename "$(dirname "$dir")")" = "$PKG_ARCH" ] ||
-            { echo "::error::Packages were built for $(basename "$(dirname "$dir")"), not $PKG_ARCH"; exit 1; }
-          cp "$dir"/*.apk "$dir/packages.adb" dist/
-          ls -l dist
+          # Only this part's packages; the SDK also leaves built dependencies
+          # (and, for the shared part, an engine) under bin/packages
+          rm -rf part; mkdir part
+          for p in $PACKAGES; do
+            found="$(find bin/packages -path "*/pihole/$p-[0-9]*.apk")"
+            [ "$(grep -c . <<<"$found")" = 1 ] || { echo "::error::Expected one $p package, found: ${found:-none}"; exit 1; }
+            cp "$found" part/
+          done
+          echo "${{ matrix.fingerprint }}" > part/FINGERPRINT
+          ls -l part
 
-      # Every build, built or reused: exactly the expected files, an index
-      # signed by keys/pihole-openwrt.pem, packages matching the index, and
-      # dependencies that OpenWrt's own repositories provide
-      - name: Verify packages
-        env:
-          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+      - uses: actions/download-artifact@v7
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.part != 'shared'
+        with:
+          name: architectures
+
+      - name: Run the engine on every CPU family that uses it
+        if: steps.cache.outputs.cache-hit != 'true' && matrix.part != 'shared'
         run: |
-          signed=1
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
-          repos="$(bash .github/scripts/openwrt-repos.sh "${{ matrix.openwrt }}" "${{ matrix.target }}" "$PKG_ARCH" | tr '\n' ' ')"
-          docker run --rm -e PACKAGES -v "$PWD/dist:/dist:ro" -v "$PWD:/src:ro" --entrypoint /bin/sh \
-            openwrt/rootfs:x86_64-${{ matrix.openwrt }} \
-            /src/.github/scripts/verify-packages.sh /dist /src "$PKG_ARCH" "$signed" "$repos"
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static dnsutils >/dev/null
+          bash .github/scripts/engine-test.sh "${{ matrix.part }}" part architectures.json
+
+      # Only after the engine test, so a cached engine has always passed it
+      - uses: actions/cache/save@v6
+        if: steps.cache.outputs.cache-hit != 'true'
+        continue-on-error: true # "rebuild all": the key may exist already
+        with:
+          path: part
+          key: part-${{ matrix.part }}-${{ matrix.fingerprint }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.ARTIFACT }}
-          path: dist/
+          name: part-${{ matrix.part }}
+          path: part/
 
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: build-logs-${{ matrix.arch }}
+          name: build-logs-${{ matrix.part }}
           path: logs/
           if-no-files-found: ignore
 
@@ -188,28 +208,82 @@ jobs:
             echo "::error title=${f#logs/}::${msg}"
           done
 
-  # Boot OpenWrt in a container and install, upgrade, use and remove the
-  # x86_64 build there like a router would. Every run: a release only
-  # reuses a build of main whose install test passed.
-  install-test:
-    name: Install test (OpenWrt x86_64, booted)
+  # One signed repository folder per engine. Refuses a part that was not
+  # made from exactly these files.
+  assemble:
+    name: Assemble and sign
     needs: build
-    # Also when another architecture failed to build: the x86_64 result still counts
-    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
         with:
-          name: pihole-x86_64-25.12.6
-          path: dist
+          pattern: part-*
+          path: parts
+      - name: Assemble
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          for d in parts/part-*; do mv "$d" "parts/${d#parts/part-}"; done
+          key=""
+          if [ -n "$APK_SIGNING_KEY" ]; then
+            key="$RUNNER_TEMP/key.pem"; (umask 077; printf '%s\n' "$APK_SIGNING_KEY" > "$key")
+          elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "::error::The APK_SIGNING_KEY secret is not set"; exit 1
+          fi
+          bash .github/scripts/assemble.sh parts repo "$OPENWRT" $key
+          rm -f "$RUNNER_TEMP/key.pem"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: repo/
+
+  # For every architecture, built or reused: exactly the expected files, an
+  # index signed by keys/pihole-openwrt.pem, packages matching the index, and
+  # dependencies that this architecture's OpenWrt repositories provide
+  verify:
+    name: Verify all architectures
+    needs: [plan, assemble]
+    if: ${{ !cancelled() && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: architectures
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages
+          path: repo
+      - name: Verify packages
+        env:
+          APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
+        run: |
+          signed=1
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
+          bash .github/scripts/verify-all.sh architectures.json repo "$signed"
+
+  # Boot OpenWrt in a container and install, upgrade, use and remove the
+  # x86_64 build there like a router would. Every run: a release only
+  # reuses a build of main whose install test passed.
+  install-test:
+    name: Install test (OpenWrt x86_64, booted)
+    needs: [plan, assemble]
+    if: ${{ !cancelled() && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: packages
+          path: repo
       - name: Install, upgrade, use and remove Pi-hole
         env:
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
         run: |
           signed=1
           [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
-          bash .github/scripts/install-test.sh openwrt/rootfs:x86_64-25.12.6 dist "$signed"
+          bash .github/scripts/install-test.sh "openwrt/rootfs:x86_64-$OPENWRT" repo/x86_64 "$signed"
       - name: Keep the seccomp recording
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
@@ -218,15 +292,15 @@ jobs:
           path: seccomp-trace-x86_64.json
           if-no-files-found: warn
 
-  # Releases: one archive per architecture on the GitHub release, and the
-  # apk repository routers update from, on the "packages" branch:
+  # Releases: one archive per engine on the GitHub release, and the apk
+  # repository routers update from, on the "packages" branch:
   #   https://raw.githubusercontent.com/<repo>/packages/<arch>/packages.adb
   # (raw.githubusercontent.com, because release downloads from github.com are
   # unreachable on some networks). Only the highest release replaces it.
   publish:
     name: Publish the release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, install-test]
+    needs: [verify, install-test]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.verify.result == 'success' && needs.install-test.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -242,22 +316,25 @@ jobs:
 
       - uses: actions/download-artifact@v7
         with:
-          pattern: pihole-*
-          path: artifacts
+          name: packages
+          path: repo
 
-      # artifacts/pihole-<pkg_arch>-<version>/ -> repo/<pkg_arch>/, plus one
-      # archive per architecture and their checksums for the release page
-      - name: Archives per architecture
+      # repo/<engine>/ -> one archive per engine for the release page, and
+      # one folder per architecture for the packages branch
+      - name: Archives and repository folders
         run: |
-          mkdir -p repo release
-          for d in artifacts/pihole-*/; do
-            name="$(basename "$d")"; a="${name#pihole-}"; a="${a%-*}"
-            [ -f "$d/packages.adb" ] || { echo "::error::$name has no packages.adb"; exit 1; }
-            cp -r "$d" "repo/$a"
-            tar -C "$d" -czf "release/pihole-openwrt-$GITHUB_REF_NAME-$a.tar.gz" .
+          mkdir -p branch release
+          { echo "Install or update on the router: see [INSTALL.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/INSTALL.md). The installer picks the right packages by itself."
+            echo; echo "For a manual download, find your router's architecture (\`cat /etc/apk/arch\`):"
+            echo; echo "| Archive | Architectures |"; echo "|---|---|"; } > notes.md
+          for e in $(bash .github/scripts/engines.sh list); do
+            [ -f "repo/$e/packages.adb" ] || { echo "::error::No packages for engine $e"; exit 1; }
+            tar -C "repo/$e" -czf "release/pihole-openwrt-$GITHUB_REF_NAME-$e.tar.gz" .
+            echo "| \`$e\` | $(echo $(bash .github/scripts/engines.sh members "$e")) |" >> notes.md
+            for a in $(bash .github/scripts/engines.sh members "$e"); do cp -r "repo/$e" "branch/$a"; done
           done
           (cd release && sha256sum *.tar.gz > SHA256SUMS)
-          ls repo; ls -l release
+          ls branch; ls -l release
 
       - name: Attach to release
         uses: softprops/action-gh-release@v3
@@ -265,9 +342,10 @@ jobs:
           files: |
             release/*.tar.gz
             release/SHA256SUMS
+          body_path: notes.md
           make_latest: ${{ steps.guards.outputs.latest }}
 
       - name: Publish to the packages repository
         env:
           LATEST: ${{ steps.guards.outputs.latest }}
-        run: bash .github/scripts/publish-packages.sh "$GITHUB_REF_NAME" "$LATEST" repo
+        run: bash .github/scripts/publish-packages.sh "$GITHUB_REF_NAME" "$LATEST" branch

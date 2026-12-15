@@ -2,7 +2,7 @@
 
 About 5 minutes. You need:
 
-- A router running **OpenWrt 25.12 or newer** with an internet connection. Packages are built for every CPU family OpenWrt 25.12 supports; only `mipsel_24kc` (such as the Linksys EA6350 v4) is tested on a real router so far, and the installer tells you when yours is not.
+- A router running **OpenWrt 25.12 or newer** with an internet connection. The packages work on every CPU family OpenWrt 25.12 supports; only `mipsel_24kc` (such as the Linksys EA6350 v4) is tested on a real router so far, and the installer tells you when yours is not.
 - About **15 MB free flash** and **128 MB RAM**.
 - An SSH connection to the router (on Windows, use the Terminal app or PuTTY).
 
