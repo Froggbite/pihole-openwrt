@@ -52,14 +52,18 @@ announce() {
 		[ -n "$s" ] || continue
 		case " $(opt dns_networks) " in *" $n "*) continue ;; esac
 		case " $(uci -q get "dhcp.$s.dhcp_option") " in
-			# Added by a version that did not keep the list
-			*" 6,0.0.0.0 "*) ;;
+			# Added by a version before the list (only on lan), or by the user
+			*" 6,0.0.0.0 "*) older_version && [ "$n" = lan ] || continue ;;
 			*" 6,"*|*option:dns-server,*) continue ;;
 			*) uci add_list "dhcp.$s.dhcp_option=6,0.0.0.0" ;;
 		esac
 		uci add_list "pihole.main.dns_networks=$n"
 	done
 }
+
+# DNS was taken over by a version that saved less: no localuse, and before
+# 1.8 no list of networks either (it only announced on lan)
+older_version() { [ -z "$(opt saved_localuse)" ]; }
 
 # apply [force]: force restarts dnsmasq even when its settings are right
 apply() {
@@ -116,11 +120,10 @@ give_back() {
 	local v s nets
 	if [ "$(opt takeover_done)" = 1 ]; then
 		set_port "$(opt saved_dnsmasq_port)"
-		v="$(opt saved_localuse)"	# empty: taken by a version that did not save it
+		v="$(opt saved_localuse)"
 		[ -z "$v" ] || uci -q delete dhcp.@dnsmasq[0].localuse
 		[ "${v:-unset}" = unset ] || uci set dhcp.@dnsmasq[0].localuse="$v"
-		# Older versions kept no list, and only announced on lan
-		nets=" $(opt dns_networks lan) "
+		nets=" $(opt dns_networks "$(older_version && echo lan)") "
 		for s in $(uci -q show dhcp | sed -n 's/^dhcp\.\(.*\)\.interface=.*/\1/p'); do
 			case "$nets" in *" $(uci -q get "dhcp.$s.interface") "*)
 				uci -q del_list "dhcp.$s.dhcp_option=6,0.0.0.0" ;;
