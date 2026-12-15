@@ -32,7 +32,7 @@ truncate -s 128M "$W/img"; e2fsck -fy "$W/img" >/dev/null; resize2fs "$W/img" >/
 qemu-system-mipsel -M malta -m "$RAM" -display none -serial "file:$W/console" -no-reboot \
 	-kernel "$KERNEL" -append "root=/dev/sda rootfstype=ext4 rootwait console=ttyS0" \
 	-drive "file=$W/img,format=raw,if=ide" -daemonize -pidfile "$W/pid" \
-	-netdev "user,id=lan,net=192.168.1.0/24,dhcpstart=192.168.1.50,restrict=on,hostfwd=tcp:127.0.0.1:$PORT-192.168.1.1:22,hostfwd=udp:127.0.0.1:$DNSPORT-192.168.1.1:53" -device pcnet,netdev=lan \
+	-netdev "user,id=lan,net=192.168.1.0/24,dhcpstart=192.168.1.50,hostfwd=tcp:127.0.0.1:$PORT-192.168.1.1:22,hostfwd=udp:127.0.0.1:$DNSPORT-192.168.1.1:53" -device pcnet,netdev=lan \
 	-netdev user,id=wan -device pcnet,netdev=wan || exit 1
 for _ in $(seq 60); do vm true 2>/dev/null && break; sleep 5; done
 vm true || { echo "::error::The virtual machine did not start"; tail -n 60 "$W/console"; exit 1; }
