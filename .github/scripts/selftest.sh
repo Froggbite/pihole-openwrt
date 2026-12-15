@@ -133,10 +133,10 @@ mkdir -p "$T/parts"
 for p in shared $(cd "$R" && bash "$DIR/engines.sh" list); do
 	mkdir -p "$T/parts/$p"; echo "$p" > "$T/parts/$p/$([ $p = shared ] && echo pihole || echo pihole-ftl)-1.apk"; fp "$p" > "$T/parts/$p/FINGERPRINT"
 done
-(cd "$R" && INDEX=0 bash "$DIR/assemble.sh" "$T/parts" "$T/out" 25.12.6) >/dev/null
+(cd "$R" && bash "$DIR/assemble.sh" "$T/parts" "$T/out" 25.12.6) >/dev/null
 expect "assemble: each folder has its own engine" "$(cat "$T/out/arm_fa526/pihole-ftl-1.apk") $(cat "$T/out/arm_fa526/pihole-1.apk")" "arm_fa526 shared"
 echo outdated > "$T/parts/x86_64/FINGERPRINT"
-(cd "$R" && INDEX=0 bash "$DIR/assemble.sh" "$T/parts" "$T/out2" 25.12.6) >/dev/null
+(cd "$R" && bash "$DIR/assemble.sh" "$T/parts" "$T/out2" 25.12.6) >/dev/null
 expect "assemble: an outdated engine is refused" "$?" 1
 
 echo "== check-versions.sh"

@@ -265,6 +265,16 @@ jobs:
         with:
           pattern: part-*
           path: parts
+      # Its apk signs the index
+      - name: Saved SDK?
+        id: sdk
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/sdk
+          key: sdk-shared-1-${{ env.OPENWRT }}
+      - name: Get the SDK
+        if: steps.sdk.outputs.cache-hit != 'true'
+        run: bash .github/scripts/build-shared.sh prepare ~/sdk "$OPENWRT"
       - name: Assemble
         env:
           APK_SIGNING_KEY: ${{ secrets.APK_SIGNING_KEY }}
@@ -276,7 +286,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             echo "::error::The APK_SIGNING_KEY secret is not set"; exit 1
           fi
-          bash .github/scripts/assemble.sh parts repo "$OPENWRT" $key
+          bash .github/scripts/assemble.sh parts repo "$OPENWRT" ~/sdk $key
           rm -f "$RUNNER_TEMP/key.pem"
       - uses: actions/upload-artifact@v7
         with:
