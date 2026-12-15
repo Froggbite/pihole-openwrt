@@ -150,7 +150,7 @@ start_service() {
 	# Settings this package owns. Pi-hole's other settings are left to the
 	# dashboard and pihole.toml. The security options (firewall, encrypted
 	# upstream, DNSSEC, dashboard ports) are applied by apply-settings.
-	/usr/libexec/pihole/apply-settings
+	PIHOLE_GRAVITY_DB="$gravity" /usr/libexec/pihole/apply-settings
 	ftl_set webserver.paths.webroot /usr/share/pihole/www
 	ftl_set webserver.paths.webhome /admin/
 	ftl_set files.gravity "$gravity"
