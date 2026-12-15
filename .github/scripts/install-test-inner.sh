@@ -193,6 +193,10 @@ wait_for 150 "failsafe gives dnsmasq DNS back" dnsmasq_on_53
 check "switch on (LuCI)" sh -c "ubus call luci.pihole power '{\"on\":true}' | jsonfilter -e '@.ok' | grep -qx true"
 wait_for 120 "pihole-FTL answers DNS on port 53 again" ftl_on_53
 
+step "Killed (as when memory runs out): comes back by itself"
+kill -9 "$(ftl_pid)"; sleep 1
+wait_for 45 "pihole-FTL answers DNS on port 53 again" ftl_on_53
+
 step "Failsafe: dnsmasq takes over when Pi-hole stops"
 /etc/init.d/pihole stop
 wait_for 300 "dnsmasq answers DNS on port 53" dnsmasq_on_53
