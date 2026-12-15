@@ -217,6 +217,7 @@ ftl_env() {
 	(
 		. /lib/functions.sh
 		. "$FILES/pihole.init"
+		PROG=/bin/true
 		ftl_set() { :; }
 		procd_open_instance() { :; }; procd_close_instance() { :; }; procd_add_jail() { :; }
 		procd_add_jail_mount() { :; }; procd_add_jail_mount_rw() { :; }
