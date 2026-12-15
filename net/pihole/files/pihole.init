@@ -15,6 +15,8 @@ LOGDIR=/var/log/pihole
 # FTL's DNS port while the failsafe has given port 53 back to dnsmasq
 # (same value as ALT_PORT in /usr/libexec/pihole/dns-failsafe)
 FAILSAFE_PORT=5354
+# Seconds FTL gets to save its data and stop, before it is killed
+STOP_TIMEOUT=15
 # Written by "/etc/init.d/pihole trace" (on flash, so it survives a restart)
 SECCOMP_TRACE=/etc/pihole/seccomp-trace.json
 # The system calls FTL may make (only for CPU families with a recorded list)
@@ -126,8 +128,15 @@ start_service() {
 	# dnsmasq answers DNS for now; the failsafe tests FTL on this port
 	[ "$failsafe_active" = 1 ] && env="$env FTLCONF_dns_port=$FAILSAFE_PORT"
 
+	# On a restart the last FTL may still be saving its data. Two cannot run
+	# at once: both would use the shared memory files cleared below
+	for _ in $(seq $((STOP_TIMEOUT + 2))); do
+		pgrep -f "^$PROG -f" >/dev/null || break
+		sleep 1
+	done
+
 	procd_open_instance ftl
-	procd_set_param command "$PROG" -f
+	procd_set_param term_timeout "$STOP_TIMEOUT"
 	procd_set_param respawn
 	procd_set_param stdout 1
 	procd_set_param stderr 1
@@ -144,11 +153,16 @@ start_service() {
 		# services without a jail, and capabilities only apply inside one,
 		# so FTL runs as root while tracing. The list is written to
 		# $SECCOMP_FILE when FTL stops (/etc/init.d/pihole restart).
+		procd_set_param command "$PROG" -f
 		procd_set_param env $env SECCOMP_FILE="$SECCOMP_TRACE"
 		procd_close_instance
 		return 0
 	fi
 
+	# FTL names its shared memory files after its process number, always 1 in
+	# the jail, and does not start while one exists. A killed FTL (out of
+	# memory, say) leaves them behind, so every start clears them first
+	procd_set_param command /bin/sh -c "rm -f /dev/shm/FTL-1-*; exec $PROG -f"
 	procd_set_param env $env
 	procd_set_param user pihole
 	procd_set_param group pihole
