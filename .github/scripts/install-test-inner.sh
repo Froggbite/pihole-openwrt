@@ -200,7 +200,10 @@ step "Failsafe: dnsmasq takes over when Pi-hole stops"
 /etc/init.d/pihole stop
 wait_for 300 "dnsmasq answers DNS on port 53" dnsmasq_on_53
 check "dnsmasq answers" resolves localhost
-/etc/init.d/pihole start
+# The failsafe has started Pi-hole again, on its spare port; after 5 good
+# checks, one a minute, it gets DNS back
+wait_for 480 "recovery: pihole-FTL answers DNS on port 53 again" ftl_on_53
+check "and blocks" blocked "$TEST_DOMAIN"
 
 step "Uninstall"
 check "uninstaller" sh /src/install.sh uninstall -y

@@ -66,8 +66,7 @@ X
 for i in $(uci show firewall | sed -n "s/^firewall\.\(.*\)\.src='lan'\$/\1/p"); do uci set "firewall.$i.src=trusted"; done
 uci commit
 /etc/init.d/network restart; sleep 8; /etc/init.d/firewall restart >/dev/null 2>&1; /etc/init.d/dnsmasq restart; sleep 5
-# Known: localuse=1 stays behind until dns-owner replaces this (next release)
-uci export dhcp | grep -v localuse > /tmp/dhcp.before
+uci export dhcp > /tmp/dhcp.before
 expect "guest device, before Pi-hole" "$(lease br-guest)" "192.168.3 192.168.3.1"
 
 step "Install"
@@ -105,7 +104,7 @@ uci delete network.iot; uci delete dhcp.iot; uci commit
 step "Uninstall"
 sh /src/install.sh uninstall -y >/dev/null 2>&1
 wait53 dnsmasq
-uci export dhcp | grep -v localuse > /tmp/dhcp.after
+uci export dhcp > /tmp/dhcp.after
 if cmp -s /tmp/dhcp.before /tmp/dhcp.after; then pass "DHCP settings are back exactly"
 else echo "  FAIL DHCP settings differ"; fails=$((fails + 1)); echo "--- before"; cat /tmp/dhcp.before; echo "--- after"; cat /tmp/dhcp.after; fi
 rm -rf /etc/pihole /etc/config/pihole
