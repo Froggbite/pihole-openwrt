@@ -40,6 +40,14 @@ runs_as_pihole() {
 	p="$(ftl_pid)"; [ -n "$p" ] || return 1
 	[ "$(awk '/^Uid:/ { print $2 }' "/proc/$p/status")" = "$(id -u pihole 2>/dev/null)" ]
 }
+# Traced: FTL is a child of utrace. Port 53 alone is not enough, the old FTL
+# still answers there for a moment after a restart was asked for
+traced() {
+	p="$(ftl_pid)"; [ -n "$p" ] || return 1
+	pp="$(awk '/^PPid:/ { print $2 }' "/proc/$p/status")"
+	[ "$(tr '\0' '\n' < "/proc/$pp/cmdline" | head -n 1)" = /sbin/utrace ] && ftl_on_53
+}
+jailed_on_53() { jailed && ftl_on_53; }
 group_in_pihole() {
 	pihole-FTL sqlite3 /etc/pihole/gravity.db 'SELECT name FROM "group";' 2>/dev/null | grep -qx openwrt-ci
 }
@@ -165,13 +173,13 @@ check "no blocked system calls" no_blocked_calls
 
 step "seccomp: record the system calls (trace mode)"
 /etc/init.d/pihole trace
-wait_for 120 "Pi-hole runs traced" ftl_on_53
+wait_for 120 "Pi-hole runs traced" traced
 check "dashboard blocklist update (traced)" exercise
 /etc/init.d/pihole restart
 wait_for 60 "recording written" test -s /etc/pihole/seccomp-trace.json
 # Outside /tmp (RAM), so install-test.sh can copy it out of the container
 cp /etc/pihole/seccomp-trace.json /root/seccomp-trace.json 2>/dev/null
-wait_for 120 "pihole-FTL answers DNS on port 53 (filter on again)" ftl_on_53
+wait_for 120 "pihole-FTL answers DNS on port 53 (filter on again)" jailed_on_53
 
 step "Off switch: dnsmasq answers DNS while Pi-hole is off"
 check "switch off (LuCI)" sh -c "ubus call luci.pihole power '{\"on\":false}' | jsonfilter -e '@.ok' | grep -qx true"

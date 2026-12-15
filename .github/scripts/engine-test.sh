@@ -5,7 +5,7 @@
 # instructions, a wrong floating-point convention, and missing libraries.
 # Kernel differences are not covered; only a real router shows those.
 #
-#   engine-test.sh ENGINE PART_DIR MATRIX_JSON     needs qemu-user-static, sudo
+#   engine-test.sh ENGINE PART_DIR MATRIX_JSON     needs static QEMU user emulators, sudo
 
 set -u
 ENGINE="$1" PART="$(cd "$2" && pwd)" MATRIX="$3"
@@ -63,7 +63,8 @@ test_arch() {
 		apk $k add --initdb
 		apk $k "$@" --allow-untrusted --no-scripts add /part/pihole-ftl-*.apk' 2>&1)" ||
 		{ echo "  FAIL $a: the engine does not install"; echo "$out" | tail -n 15 | sed 's/^/    /'; return 1; }
-	sudo cp "/usr/bin/qemu-$q-static" "$root/qemu" || return 1
+	local emu="/usr/bin/qemu-$q-static"; [ -e "$emu" ] || emu="/usr/bin/qemu-$q"
+	sudo cp -L "$emu" "$root/qemu" || return 1
 	sudo mkdir -p "$root/proc" "$root/dev" "$root/tmp" "$root/etc/pihole" "$root/var/log/pihole"
 	sudo mount --bind /dev "$root/dev"; sudo mount -t proc proc "$root/proc"
 

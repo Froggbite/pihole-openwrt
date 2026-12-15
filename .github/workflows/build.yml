@@ -166,24 +166,44 @@ jobs:
           echo "${{ matrix.fingerprint }}" > part/FINGERPRINT
           ls -l part
 
-      - uses: actions/download-artifact@v7
-        if: steps.cache.outputs.cache-hit != 'true' && matrix.part != 'shared'
-        with:
-          name: architectures
-
-      - name: Run the engine on every CPU family that uses it
-        if: steps.cache.outputs.cache-hit != 'true' && matrix.part != 'shared'
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static dnsutils >/dev/null
-          bash .github/scripts/engine-test.sh "${{ matrix.part }}" part architectures.json
-
-      # Only after the engine test, so a cached engine has always passed it
+      # Before the engine test: a failing test must not cost the compiled engine
       - uses: actions/cache/save@v6
         if: steps.cache.outputs.cache-hit != 'true'
         continue-on-error: true # "rebuild all": the key may exist already
         with:
           path: part
           key: part-${{ matrix.part }}-${{ matrix.fingerprint }}
+
+      # Set when this engine has passed this version of the test
+      - name: Engine already tested?
+        id: tested
+        if: matrix.part != 'shared' && steps.cache.outputs.cache-hit == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: tested
+          key: tested-${{ matrix.part }}-${{ matrix.fingerprint }}-${{ hashFiles('.github/scripts/engine-test.sh', '.github/scripts/openwrt-repos.sh') }}
+
+      - uses: actions/download-artifact@v7
+        if: matrix.part != 'shared' && steps.tested.outputs.cache-hit != 'true'
+        with:
+          name: architectures
+
+      - name: Run the engine on every CPU family that uses it
+        if: matrix.part != 'shared' && steps.tested.outputs.cache-hit != 'true'
+        run: |
+          # Ubuntu 26.04 has the static emulators in qemu-user
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static bind9-dnsutils >/dev/null ||
+            sudo apt-get install -y -qq qemu-user bind9-dnsutils >/dev/null
+          bash .github/scripts/engine-test.sh "${{ matrix.part }}" part architectures.json
+          echo passed > tested
+
+      - uses: actions/cache/save@v6
+        if: matrix.part != 'shared' && steps.tested.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: tested
+          key: tested-${{ matrix.part }}-${{ matrix.fingerprint }}-${{ hashFiles('.github/scripts/engine-test.sh', '.github/scripts/openwrt-repos.sh') }}
 
       - uses: actions/upload-artifact@v7
         with:
