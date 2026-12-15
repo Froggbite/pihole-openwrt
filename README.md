@@ -74,7 +74,7 @@ The pages talk to Pi-hole through a small rpcd backend (`/usr/libexec/rpcd/luci.
 The install looks at the router first and sets itself up to match, in two steps like OpenWrt does: it records the facts, then fills in settings from them. It never changes a setting you already have.
 
 - **Memory and flash** choose the `full` or the `small` profile. The small one starts with a shorter blocklist (OISD small, about 69,000 domains).
-- **Below 128 MB of RAM** the installer warns and asks first. Pi-hole ran on a bare, emulated 64 MB router, but with only 2 to 4 MB of memory to spare during the install and blocklist updates, so on a real one with Wi-Fi it may run out. Without a question (`-y`), it needs `--low-memory`. Updates are not affected.
+- **Below 128 MB of RAM** the installer warns and asks first. Pi-hole ran on a bare, emulated 64 MB router, but with as little as 3 MB of memory to spare during the install and blocklist updates, so on a real one with Wi-Fi it may run out. Without a question (`-y`), it needs `--low-memory`. Updates are not affected.
 - **The main network** is found by what it does, not only by the name `lan`. The dashboard address, DNS redirect and firewall rules follow it. If it is not clear which network is yours, the installer asks, or name it with `sh -s -- --lan NAME`.
 - **Other networks with DHCP**, such as a guest network, are told to use the router for DNS too.
 - **A router that cannot run Pi-hole** (too little memory, or a kernel without process isolation) is refused before anything is changed.

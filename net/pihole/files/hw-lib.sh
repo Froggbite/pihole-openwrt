@@ -68,8 +68,8 @@ hw_unsupported() {
 }
 
 # Why Pi-hole may run out of memory here; empty when there is enough. Measured
-# on a bare 64 MB router: 2 MB left during the install, 4 MB during a
-# blocklist update, before Wi-Fi and other packages take theirs.
+# on a bare, emulated 64 MB router: 3 to 6 MB left during the install and
+# blocklist updates, before Wi-Fi and other packages take theirs.
 hw_low_memory() {
 	local ram
 	ram="$(hw_ram_mb)"
