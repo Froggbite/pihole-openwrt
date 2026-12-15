@@ -59,7 +59,9 @@ start_service() {
 	config_get usb_history_days main usb_history_days 30
 	config_get_bool failsafe_active main failsafe_active 0
 	if [ "$enabled" != 1 ]; then
-		# Switched off: dnsmasq answers DNS again (without blocking)
+		# Switched off: dnsmasq answers DNS again (without blocking). The
+		# failsafe repeats this every minute in case it is interrupted
+		logger -t pihole "Pi-hole is switched off (enabled=0): handing DNS to dnsmasq"
 		/usr/libexec/pihole/apply-settings dns_owner
 		return 0
 	fi

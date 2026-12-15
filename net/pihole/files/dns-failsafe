@@ -66,7 +66,6 @@ recover() {
 	log "Pi-hole answered DNS $RECOVER_LIMIT times in a row; it answers DNS again (blocking is on)."
 }
 
-[ "$(opt enabled)" = 0 ] && exit 0
 
 # Give the services time to start after boot
 uptime_s=$(cut -d. -f1 "${PIHOLE_UPTIME:-/proc/uptime}")
@@ -77,6 +76,14 @@ mkdir -p "$STATE"
 find "$LOCK" -maxdepth 0 -mmin +5 -exec rmdir {} \; 2>/dev/null
 mkdir "$LOCK" 2>/dev/null || exit 0
 trap 'rmdir "$LOCK"' EXIT
+
+# Switched off: dnsmasq must answer DNS. apply-settings hands DNS over (and
+# logs it) only when dnsmasq does not have its port yet, e.g. when the
+# handover at switch-off was interrupted; otherwise it changes nothing
+if [ "$(opt enabled)" = 0 ]; then
+	"${PIHOLE_APPLY:-/usr/libexec/pihole/apply-settings}" dns_owner
+	exit 0
+fi
 
 # USB storage: restart Pi-hole when its drive comes back (to use it again),
 # or when the drive it runs from disappears or turns read-only (to switch to

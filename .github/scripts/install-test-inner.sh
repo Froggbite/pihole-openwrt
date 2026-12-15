@@ -108,6 +108,18 @@ apk add $FLAGS luci-app-pihole >/tmp/luci.out 2>&1 || cat /tmp/luci.out
 /etc/init.d/rpcd restart; sleep 2
 check "status says running" sh -c 'ubus call luci.pihole status | jsonfilter -e "@.running" | grep -qx true'
 
+step "Off switch: dnsmasq answers DNS while Pi-hole is off"
+check "switch off (LuCI)" sh -c "ubus call luci.pihole power '{\"on\":false}' | jsonfilter -e '@.ok' | grep -qx true"
+wait_for 60 "dnsmasq answers DNS on port 53" dnsmasq_on_53
+check "dnsmasq answers" resolves localhost
+check "switched-off is logged" sh -c 'logread | grep -q "Pi-hole is switched off"'
+# The failsafe repairs a handover that did not happen: put dnsmasq back on
+# port 0 by hand (nothing answers DNS now) and wait for the next run
+uci set dhcp.@dnsmasq[0].port=0; uci commit dhcp; /etc/init.d/dnsmasq restart >/dev/null 2>&1
+wait_for 150 "failsafe gives dnsmasq DNS back" dnsmasq_on_53
+check "switch on (LuCI)" sh -c "ubus call luci.pihole power '{\"on\":true}' | jsonfilter -e '@.ok' | grep -qx true"
+wait_for 120 "pihole-FTL answers DNS on port 53 again" ftl_on_53
+
 step "Failsafe: dnsmasq takes over when Pi-hole stops"
 /etc/init.d/pihole stop
 wait_for 300 "dnsmasq answers DNS on port 53" dnsmasq_on_53
