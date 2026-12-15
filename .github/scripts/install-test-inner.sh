@@ -226,6 +226,14 @@ rm -f /var/log/pihole/pihole_updateGravity.log
 /etc/init.d/pihole restart
 wait_for 180 "blocklist is back" blocklist_ready
 wait_for 30 "and blocks" blocked doubleclick.net
+check "your own entries are back too" blocked "$TEST_DOMAIN"
+# The same before the first backup: the lists come from adlists.list
+/etc/init.d/pihole stop; rm -rf /etc/pihole/gravity_backups /var/log/pihole/pihole_updateGravity.log
+echo "https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts" > /etc/pihole/adlists.list
+: > /etc/pihole/gravity.db
+/etc/init.d/pihole start
+wait_for 180 "built without a backup" blocklist_ready
+wait_for 30 "and blocks" blocked doubleclick.net
 
 step "Uninstall"
 check "uninstaller" sh /src/install.sh uninstall -y
