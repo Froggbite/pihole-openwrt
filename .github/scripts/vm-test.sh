@@ -77,9 +77,13 @@ else
 	vm 'pihole -g' > "$W/gravity" 2>&1; expect "blocklist update" "$?" 0
 	grep -iE 'domains|error|fail' "$W/gravity" | tail -n 5
 	report "blocklist update"
-	# A busy network: 3000 lookups of different names, from another device
-	seq 3000 | sed "s|.*|host&.example.com|" | xargs -P 10 -n 50 dig @127.0.0.1 -p "$DNSPORT" +tries=2 +time=5 +short >/dev/null 2>&1; sleep 65
-	report "3000 lookups"
+	# A busy network: 900 lookups of different names from another device (Pi-hole
+	# refuses more than 1000 a minute from one). Counted, so that a load that
+	# never arrived does not look like a pass
+	seq 900 | sed "s|.*|host&.example.com|" | timeout 300 xargs -P 10 -n 30 dig @127.0.0.1 -p "$DNSPORT" +tries=1 +time=3 +noall +comments > "$W/dig" 2>/dev/null; sleep 65
+	answered="$(grep -c 'status: ' "$W/dig")"
+	report "$answered of 900 lookups"
+	expect "most lookups answered" "$([ "$answered" -ge 450 ] && echo yes)" yes
 	expect "Pi-hole still answers" "$(vm 'nslookup pi.hole 127.0.0.1 >/dev/null && echo yes')" yes
 	expect "never killed for lack of memory" "$(vm 'dmesg | grep -ciE "out of memory|oom-kill"')" 0
 	vm "dmesg | grep -A45 invoked.oom-killer | head -n 60"
