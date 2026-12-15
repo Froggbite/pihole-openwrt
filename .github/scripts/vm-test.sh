@@ -36,7 +36,11 @@ qemu-system-mipsel -M malta -m "$RAM" -display none -serial "file:$W/console" -n
 	-netdev user,id=wan -device pcnet,netdev=wan || exit 1
 for _ in $(seq 60); do vm true 2>/dev/null && break; sleep 5; done
 vm true || { echo "::error::The virtual machine did not start"; tail -n 60 "$W/console"; exit 1; }
-for _ in $(seq 30); do vm 'wget -q -O /dev/null https://downloads.openwrt.org/' && break; sleep 5; done
+# This machine's OpenWrt sets up no internet port by itself
+vm 'uci set network.wan=interface; uci set network.wan.device=eth1; uci set network.wan.proto=dhcp; uci commit network; /etc/init.d/network reload' >/dev/null 2>&1
+online=0
+for _ in $(seq 24); do vm 'wget -q -O /dev/null https://downloads.openwrt.org/' 2>/dev/null && { online=1; break; }; sleep 5; done
+[ $online = 1 ] || { echo "::error::The virtual machine has no internet"; vm 'ip addr; ip route; logread | tail -n 40'; exit 1; }
 
 echo "== ${RAM} MB virtual machine"
 vm 'grep -E "MemTotal|MemAvailable" /proc/meminfo; df -h /'
@@ -64,6 +68,7 @@ if [ "$EXPECT" = refused ]; then
 	expect "nothing changed" "$(vm 'ls /etc/config/pihole /etc/apk/repositories.d/pihole.list 2>/dev/null; uci -q get dhcp.@dnsmasq[0].port')" ""
 else
 	expect "installer" "$rc" 0
+	[ "$rc" = 0 ] || exit 1
 	expect "profile" "$(vm 'uci -q get pihole.main.profile')" "$EXPECT"
 	report "install"
 	# The first blocklist download starts 20 s after Pi-hole
