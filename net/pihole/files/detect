@@ -13,10 +13,6 @@ FACTS="${PIHOLE_FACTS:-/etc/pihole/hardware.json}"
 . "${PIHOLE_HW_LIB:-/usr/libexec/pihole/hw-lib.sh}"
 . /usr/share/libubox/jshn.sh
 
-# Days of query history kept in RAM, per profile
-DAYS_full=1
-DAYS_small=1
-
 add_flag() { # NAME COMMAND...
 	local n="$1"; shift
 	if "$@"; then json_add_boolean "$n" 1; else json_add_boolean "$n" 0; fi
@@ -71,6 +67,7 @@ summary() {
 		echo "                uci set pihole.main.lan_network=NAME; uci commit pihole"
 	fi
 	hw_unsupported | sed 's/^/Not supported:  /'
+	hw_low_memory | sed 's/^/Warning:        /'
 }
 
 # set_missing OPTION VALUE: only when unset, or with --again
@@ -81,13 +78,11 @@ set_missing() {
 }
 
 apply() {
-	local profile
 	[ -n "$AGAIN" ] && uci -q delete pihole.main.lan_network
 	uci -q get pihole.main >/dev/null || uci set pihole.main=pihole
 	set_missing profile "$(hw_profile)"
 	set_missing lan_network "$(hw_main_network)"
-	profile="$(uci -q get pihole.main.profile)"
-	eval "set_missing query_db_days \"\$DAYS_$([ "$profile" = small ] && echo small || echo full)\""
+	set_missing query_db_days 1	# kept in RAM
 	uci commit pihole
 }
 
