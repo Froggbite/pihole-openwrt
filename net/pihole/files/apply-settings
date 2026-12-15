@@ -1,5 +1,5 @@
 #!/bin/sh
-# Applies the DNS handover and the security options in /etc/config/pihole. Run as root by
+# Applies the security options in /etc/config/pihole. Run as root by
 # /etc/init.d/pihole each time it starts, before FTL. Every step checks
 # first: when nothing changed, nothing is written and nothing is reloaded.
 # SPDX-License-Identifier: EUPL-1.2
@@ -52,88 +52,6 @@ ftl_set() {
 	[ "$(norm "$(ftl_get "$1")")" = "$(norm "$2")" ] && return 0
 	"$FTL" --config "$1" "$2" >/dev/null 2>&1 ||
 		echo "pihole: could not set $1" >&2
-}
-
-# --- dnsmasq: keep DHCP, hand DNS (port 53) to Pi-hole -------------------------
-# Once per install; undone when the package is removed. Returns 3 when the
-# main network is not clear: then nothing is changed.
-apply_takeover() {
-	[ "$(opt enabled 1)" = 1 ] && [ "$(opt dnsmasq_takeover 1)" = 1 ] &&
-		[ "$(opt takeover_done 0)" != 1 ] || return 0
-	if [ -z "$MAIN" ]; then
-		logger -t pihole "The main network is not clear (possible: $(echo $(hw_lan_candidates))); DNS stays with dnsmasq. Choose one: uci set pihole.main.lan_network=NAME; uci commit pihole; /etc/init.d/pihole restart"
-		return 3
-	fi
-	# The old setting, so removal can restore it exactly
-	uci set pihole.main.saved_dnsmasq_port="$(uci -q get dhcp.@dnsmasq[0].port)"
-	uci set pihole.main.takeover_done=1
-	uci commit pihole
-	uci set dhcp.@dnsmasq[0].port=0
-	# The router itself keeps resolving via 127.0.0.1, which is now Pi-hole
-	uci set dhcp.@dnsmasq[0].localuse=1
-	uci commit dhcp
-	restart_dnsmasq
-	return 0
-}
-
-# Not during the first boot of an image, when it is not running yet
-restart_dnsmasq() {
-	/etc/init.d/dnsmasq running >/dev/null 2>&1 || return 0
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1
-}
-
-# --- Tell devices which DNS server to use ---------------------------------------
-# With its DNS off, dnsmasq stops naming itself as the DNS server. 0.0.0.0
-# means "this router's address on the network the device is on". Every network
-# with DHCP needs it, also one added later; a DNS option set by the user is
-# left alone. dns_networks remembers what was added, for removal.
-apply_dns_announce() {
-	local n s
-	[ "$(opt takeover_done 0)" = 1 ] || return 0
-	for n in $MAIN $(hw_other_networks "$MAIN"); do
-		s="$(hw_dhcp_section "$n")"
-		[ -n "$s" ] || continue
-		case " $(opt dns_networks) " in *" $n "*) continue ;; esac
-		case " $(uci -q get "dhcp.$s.dhcp_option") " in
-			# Added by a version that did not keep the list
-			*" 6,0.0.0.0 "*) ;;
-			*" 6,"*|*option:dns-server,*) continue ;;
-			*) uci add_list "dhcp.$s.dhcp_option=6,0.0.0.0" ;;
-		esac
-		uci add_list "pihole.main.dns_networks=$n"
-	done
-	uci commit pihole
-	commit_if_changed dhcp restart_dnsmasq
-}
-
-# --- Who answers DNS: Pi-hole, or dnsmasq while Pi-hole is off ----------------
-# dnsmasq gives up port 53 (port 0) only while Pi-hole is enabled and the
-# failsafe has not taken DNS back; otherwise it answers on its original port.
-# Only touched after the install took DNS over (takeover_done).
-apply_dns_owner() {
-	local want have
-
-	[ "$(opt takeover_done 0)" = 1 ] || return 0
-	if [ "$(opt enabled 1)" = 1 ] && [ "$(opt failsafe_active 0)" != 1 ]; then
-		want=0
-	else
-		want="$(opt saved_dnsmasq_port)"
-	fi
-	have="$(uci -q get dhcp.@dnsmasq[0].port)"
-	[ "$have" = "$want" ] && return 0
-
-	if [ -n "$want" ]; then
-		uci set dhcp.@dnsmasq[0].port="$want"
-	else
-		uci -q delete dhcp.@dnsmasq[0].port
-	fi
-	uci commit dhcp
-	/etc/init.d/dnsmasq restart >/dev/null 2>&1
-	if [ "$want" = 0 ]; then
-		logger -t pihole "Pi-hole is on: it answers DNS, dnsmasq only does DHCP"
-	else
-		logger -t pihole "Pi-hole is off: dnsmasq answers DNS (no blocking)"
-	fi
 }
 
 # --- force_dns: all LAN DNS goes to this router ------------------------------
@@ -269,16 +187,8 @@ apply_web() {
 	ftl_set webserver.port "$ports"
 }
 
-case "${1:-all}" in
-	all)
-		apply_takeover
-		apply_dns_announce
-		apply_dns_owner
-		apply_force_dns
-		apply_encrypted_dns
-		apply_dnssec
-		apply_web
-		;;
-	*) "apply_$1"; exit ;;
-esac
+apply_force_dns
+apply_encrypted_dns
+apply_dnssec
+apply_web
 exit 0

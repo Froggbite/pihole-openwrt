@@ -16,11 +16,6 @@ pass() { echo "  PASS $1"; }
 expect() { # name actual wanted
 	if [ "$2" = "$3" ]; then pass "$1"; else echo "  FAIL $1: got '$2', want '$3'"; fails=$((fails + 1)); fi
 }
-# A bug that is known and not fixed yet. Fails once it is fixed, so that the
-# check is turned into a normal one.
-known_bug() { # name actual wanted
-	if [ "$2" = "$3" ]; then echo "  FAIL $1: fixed; use expect now"; fails=$((fails + 1)); else echo "  KNOWN BUG $1: '$2', should be '$3'"; fi
-}
 
 # --- fakes -----------------------------------------------------------------------
 rm -rf "$F"; mkdir -p "$F/bin" /etc/init.d /etc/crontabs /etc/pihole
@@ -29,6 +24,7 @@ cat > /etc/init.d/dnsmasq <<'X'
 #!/bin/sh
 p="$(uci -q get dhcp.@dnsmasq[0].port)"
 [ "$1" = restart ] && echo "dnsmasq:${p:--}" >> /tmp/dnsowner/journal
+[ "$1" = running ] && [ -f /tmp/dnsowner/stopped ] && exit 1
 exit 0
 X
 cat > /etc/init.d/pihole <<'X'
@@ -45,13 +41,14 @@ for a; do case "$a" in -port=*) echo "${a#-port=}" > /tmp/dnsowner/asked; grep -
 exit 1
 X
 printf '#!/bin/sh\nexit 0\n' > "$F/bin/pihole-FTL"
-printf '#!/bin/sh\nexec sh "%s" "$@"\n' "$FILES/apply-settings" > "$F/bin/apply"
 chmod +x "$F/bin/"* /etc/init.d/dnsmasq /etc/init.d/pihole /etc/init.d/firewall /etc/init.d/cron /etc/init.d/pihole-failsafe
 echo "1000.0 1.0" > "$F/uptime"
 export PATH="$F/bin:$PATH" PIHOLE_FTL="$F/bin/pihole-FTL" PIHOLE_GRAVITY_DB="$F/none" \
-	PIHOLE_APPLY="$F/bin/apply" PIHOLE_UPTIME="$F/uptime" PIHOLE_FAILSAFE_STATE="$F/state"
+	PIHOLE_UPTIME="$F/uptime" PIHOLE_FAILSAFE_STATE="$F/state"
 
-apply() { "$F/bin/apply" "$@" >/dev/null 2>&1; }
+OWNER=/usr/libexec/pihole/dns-owner
+put_owner() { mkdir -p "${OWNER%/*}"; cp "$FILES/dns-owner" "$OWNER"; chmod +x "$OWNER"; }
+owner() { "$OWNER" "$@" >/dev/null 2>&1; }
 journal() { echo $(cat "$F/journal" 2>/dev/null); : > "$F/journal"; }
 port() { uci -q get dhcp.@dnsmasq[0].port || echo -; }
 opt() { uci -q get "pihole.main.$1"; }
@@ -67,7 +64,7 @@ failsafe() {
 router() {
 	local c
 	for c in network dhcp firewall pihole; do uci -q revert $c; : > /etc/config/$c; done
-	rm -rf "$F/state" "$F/journal"
+	rm -rf "$F/state" "$F/journal"; put_owner
 	uci -q batch <<-X
 		set network.lan=interface
 		set network.lan.proto=static
@@ -111,7 +108,7 @@ left() {
 		END { for (l in n) if (n[l]) printf "%s%s;", (n[l] > 0 ? "+" : "-"), l }' "$F/$1.before" "$F/$1.after"
 }
 # Pi-hole's first start: takeover, DHCP, firewall
-install() { apply takeover; apply dns_announce; apply force_dns; }
+install() { put_owner; owner take; sh "$FILES/apply-settings" >/dev/null 2>&1; }
 
 # The removal script, out of the Makefile
 awk '/^define Package\/pihole\/prerm/ { p = 1; next } /^endef/ { p = 0 } p' "$REPO/net/pihole/Makefile" |
@@ -120,12 +117,12 @@ remove() { sh "$F/prerm" >/dev/null 2>&1; }
 # After a firmware upgrade: the packages are gone, settings and hook are kept
 upgraded() { # ACTION [FTL]
 	cp "$FILES/pihole-restore.hotplug" "$F/hook"
-	ACTION="$1" INTERFACE=lan PIHOLE_FTL="${2:-$F/none}" PIHOLE_RESTORE_HOOK="$F/hook" sh "$F/hook" >/dev/null 2>&1
+	ACTION="$1" INTERFACE=lan PIHOLE_FTL="${2:-$F/none}" PIHOLE_HW_LIB=/none PIHOLE_RESTORE_HOOK="$F/hook" sh "$F/hook" >/dev/null 2>&1
 }
 
 # --- the owner, for every combination of settings ---------------------------------
 echo "-- owner"
-owner() { # name enabled failsafe_active takeover saved current expect_port expect_restarts
+case_of() { # name enabled failsafe_active takeover saved current expect_port expect_restarts
 	router "$6"
 	uci -q batch <<-X
 		set pihole.main.enabled=$2
@@ -133,37 +130,41 @@ owner() { # name enabled failsafe_active takeover saved current expect_port expe
 		set pihole.main.takeover_done=$4
 		set pihole.main.saved_dnsmasq_port=$5
 	X
-	uci commit; apply dns_owner
+	uci commit; owner apply
 	expect "$1" "$(port) $(journal | wc -w)" "${7:--} $8"
 }
-owner "on, already 0"           1 ""  1 ""   0    0    0
-owner "off -> default 53"       0 ""  1 ""   0    ""   1
-owner "off -> saved 5353"       0 ""  1 5353 0    5353 1
-owner "on again -> 0"           1 ""  1 ""   ""   0    1
-owner "off, already given back" 0 ""  1 ""   ""   ""   0
-owner "failsafe active: no-op"  1 1   1 ""   ""   ""   0
-owner "failsafe active, off"    0 1   1 ""   ""   ""   0
-owner "failsafe active -> saved" 1 1  1 5353 0    5353 1
-owner "no takeover: untouched"  0 ""  0 ""   0    0    0
-owner "on after failsafe"       1 ""  1 5353 5353 0    1
+case_of "on, already 0"           1 ""  1 ""   0    0    0
+case_of "off -> default 53"       0 ""  1 ""   0    ""   1
+case_of "off -> saved 5353"       0 ""  1 5353 0    5353 1
+case_of "on again -> 0"           1 ""  1 ""   ""   0    1
+case_of "off, already given back" 0 ""  1 ""   ""   ""   0
+case_of "failsafe active: no-op"  1 1   1 ""   ""   ""   0
+case_of "failsafe active, off"    0 1   1 ""   ""   ""   0
+case_of "failsafe active -> saved" 1 1  1 5353 0    5353 1
+case_of "no takeover: untouched"  0 ""  0 ""   0    0    0
+case_of "on after failsafe"       1 ""  1 5353 5353 0    1
+case_of "enabled 'on' means on"   on "" 1 ""   ""   0    1
 
 router; uci set dhcp.lan.ignore=1; uci -q delete dhcp.iot.dhcp_option
 expect "(the comparison notices changes)" "$(left dhcp | tr ';' '\n' | sort | tr '\n' ' ')" "+option ignore '1' -list dhcp_option '6,9.9.9.9' "
 
 # --- takeover ------------------------------------------------------------------------
 echo "-- takeover"
-router; apply takeover
+router; owner take
 expect "dnsmasq gives up port 53" "$(port) $(opt takeover_done) $(journal)" "0 1 dnsmasq:0"
-apply takeover; apply dns_owner
+owner take
 expect "a second start changes nothing" "$(port) $(journal)" "0 "
-apply dns_announce
 expect "networks with DHCP are told to use the router" "$(uci -q get dhcp.lan.dhcp_option)|$(uci -q get dhcp.visitors.dhcp_option)" "42,192.168.1.5 6,0.0.0.0|6,0.0.0.0"
 expect "a DNS server set by the user is kept" "$(uci -q get dhcp.iot.dhcp_option)" "6,9.9.9.9"
-journal >/dev/null; apply dns_announce
+journal >/dev/null; owner apply
 expect "announced once" "$(journal)$(uci -q get dhcp.visitors.dhcp_option)" "6,0.0.0.0"
-router; uci set pihole.main.dnsmasq_takeover=0; uci commit; apply takeover; apply dns_announce; apply dns_owner
+uci set dhcp.iot.dhcp_option=3; uci commit; owner take
+expect "a network added later is told too" "$(journal) $(opt dns_networks)" "dnsmasq:0 lan guest iot"
+router; : > "$F/stopped"; owner take; rm "$F/stopped"
+expect "first boot of an image: dnsmasq is not started early" "$(port) $(journal)" "0 "
+router; uci set pihole.main.dnsmasq_takeover=0; uci commit; owner take; owner apply
 expect "dnsmasq_takeover off: untouched" "$(left dhcp)$(journal)" ""
-router; uci set pihole.main.enabled=0; uci commit; apply takeover; apply dns_owner
+router; uci set pihole.main.enabled=0; uci commit; owner take; owner apply
 expect "installed switched off: untouched" "$(left dhcp)$(journal)" ""
 
 # --- failsafe ------------------------------------------------------------------------
@@ -253,20 +254,20 @@ for how in remove "upgraded ifup"; do
 	router; install; uci -q delete pihole.main.dns_networks; uci -q delete dhcp.visitors.dhcp_option; uci commit; $how
 	expect "taken over by an older version" "$(left dhcp)" ""
 	router; uci -q delete dhcp.@dnsmasq[0].localuse; uci commit; save; install; $how
-	known_bug "localuse, when it was not set" "$(left dhcp)" ""
+	expect "localuse, when it was not set" "$(left dhcp)" ""
 done
 router; install; remove
 expect "removed: firewall rules are gone" "$(left firewall)" ""
 expect "removed: no state left" "$(state)" ""
 router 5353; install; upgraded ifup
-known_bug "upgraded: firewall rules are gone" "$(left firewall | grep -o 'Pi-hole: [^;]*' | tr '\n' ' ')" ""
-known_bug "upgraded: no state left" "$(uci show pihole | grep -c saved_dnsmasq_port)" 0
-expect "upgraded: the hook removes itself" "$([ -e "$F/hook" ] || echo gone)" gone
+expect "upgraded: firewall rules are gone" "$(left firewall | grep -o 'Pi-hole: [^;]*' | tr '\n' ' ')" ""
+expect "upgraded: no state left" "$(uci show pihole | grep -c saved_dnsmasq_port)" 0
+expect "upgraded: the hook and the script remove themselves" "$([ -e "$F/hook" ] || [ -e "$OWNER" ] || echo gone)" gone
 expect "upgraded: reminder at login" "$(grep -c 'install.sh' /etc/profile.d/pihole-reinstall.sh)" 1
 router; install; before="$(uci export dhcp | md5sum)"; journal >/dev/null
 upgraded ifdown; upgraded ifup "$PIHOLE_FTL"
 expect "hook: nothing on ifdown, or while Pi-hole is installed" "$(uci export dhcp | md5sum)$(journal)" "$before"
 
-rm -f /etc/profile.d/pihole-reinstall.sh
+rm -f "$OWNER" /etc/profile.d/pihole-reinstall.sh
 for c in network dhcp firewall pihole; do uci -q revert $c; : > /etc/config/$c; done
 [ "$fails" = 0 ]

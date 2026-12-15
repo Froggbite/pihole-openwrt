@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=15
+PKG_RELEASE:=16
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -77,6 +77,7 @@ define Package/pihole/install
 	$(INSTALL_BIN) ./files/getent-hosts $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/dhcp-hosts $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/dns-failsafe $(1)/usr/libexec/pihole/
+	$(INSTALL_BIN) ./files/dns-owner $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/apply-settings $(1)/usr/libexec/pihole/
 	$(INSTALL_DATA) ./files/usb-lib.sh $(1)/usr/libexec/pihole/
 	$(INSTALL_DATA) ./files/hw-lib.sh $(1)/usr/libexec/pihole/
@@ -177,14 +178,6 @@ sed -i '/# pihole-[a-z]*$$/d' /etc/crontabs/root 2>/dev/null
 /etc/init.d/cron restart
 rm -rf /tmp/pihole-failsafe /tmp/pihole-failsafe.lock
 
-# Firewall rules added by the force_dns option
-if uci -q get firewall.pihole_dns >/dev/null || uci -q get firewall.pihole_dot >/dev/null; then
-	uci -q delete firewall.pihole_dns
-	uci -q delete firewall.pihole_dot
-	uci commit firewall
-	/etc/init.d/firewall reload
-fi
-
 # Encrypted upstream: the proxy is only Pi-hole's upstream; switch its
 # servers back to plain DNS in case Pi-hole is installed again
 if [ -x /etc/init.d/https-dns-proxy ]; then
@@ -195,27 +188,9 @@ if [ "$$(pihole-FTL --config -q dns.upstreams 2>/dev/null | tr -d ' "')" = '[127
 	pihole-FTL --config dns.upstreams '["9.9.9.9", "1.1.1.1"]' >/dev/null 2>&1
 fi
 
-# Give DNS back to dnsmasq
-if [ "$$(uci -q get pihole.main.takeover_done)" = 1 ]; then
-	port="$$(uci -q get pihole.main.saved_dnsmasq_port)"
-	if [ -n "$$port" ]; then
-		uci set dhcp.@dnsmasq[0].port="$$port"
-	else
-		uci -q delete dhcp.@dnsmasq[0].port
-	fi
-	for net in $$(uci -q get pihole.main.dns_networks || echo lan); do
-		sect="$$(uci -q show dhcp | sed -n "s/^dhcp\.\(.*\)\.interface='$$net'\$$/\1/p" | head -n 1)"
-		[ -n "$$sect" ] && uci -q del_list "dhcp.$$sect.dhcp_option=6,0.0.0.0"
-	done
-	uci commit dhcp
-	uci -q delete pihole.main.takeover_done
-	uci -q delete pihole.main.dns_networks
-	uci -q delete pihole.main.saved_dnsmasq_port
-	uci -q delete pihole.main.failsafe_active
-	uci commit pihole
-fi
 rm -f /tmp/hosts/pihole-dhcp
-/etc/init.d/dnsmasq restart
+# DNS back to dnsmasq, and the firewall rules
+/usr/libexec/pihole/dns-owner give-back
 exit 0
 endef
 

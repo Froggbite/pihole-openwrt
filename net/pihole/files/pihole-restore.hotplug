@@ -8,25 +8,9 @@
 [ -x "${PIHOLE_FTL:-/usr/bin/pihole-FTL}" ] && exit 0
 [ "$ACTION" = ifup ] || exit 0
 
-if [ "$(uci -q get pihole.main.takeover_done)" = 1 ]; then
-	port="$(uci -q get pihole.main.saved_dnsmasq_port)"
-	if [ -n "$port" ]; then
-		uci set dhcp.@dnsmasq[0].port="$port"
-	else
-		uci -q delete dhcp.@dnsmasq[0].port
-	fi
-	# The networks whose devices were told to use the router for DNS
-	for net in $(uci -q get pihole.main.dns_networks || echo lan); do
-		sect="$(uci -q show dhcp | sed -n "s/^dhcp\.\(.*\)\.interface='$net'\$/\1/p" | head -n 1)"
-		[ -n "$sect" ] && uci -q del_list "dhcp.$sect.dhcp_option=6,0.0.0.0"
-	done
-	uci commit dhcp
-	uci -q delete pihole.main.takeover_done
-	uci -q delete pihole.main.dns_networks
-	uci -q delete pihole.main.failsafe_active
-	uci commit pihole
-	/etc/init.d/dnsmasq restart
-fi
+# Kept by sysupgrade like this hook
+OWNER=/usr/libexec/pihole/dns-owner
+sh "$OWNER" give-back
 
 # Cron jobs that call the removed pihole commands
 [ -f /etc/crontabs/root ] && sed -i '/# pihole-[a-z]*$/d' /etc/crontabs/root
@@ -37,5 +21,5 @@ mkdir -p /etc/profile.d
 printf 'echo "%s"\n' "$msg" > /etc/profile.d/pihole-reinstall.sh
 
 # hotplug-call sources this file, so $0 is not its path
-rm -f "${PIHOLE_RESTORE_HOOK:-/etc/hotplug.d/iface/99-pihole-restore}"
+rm -f "$OWNER" "${PIHOLE_RESTORE_HOOK:-/etc/hotplug.d/iface/99-pihole-restore}"
 exit 0

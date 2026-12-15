@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pi-hole DNS failsafe, run every minute by cron.
+# Pi-hole DNS failsafe, run every minute by /etc/init.d/pihole-failsafe.
 # SPDX-License-Identifier: EUPL-1.2
 #
 # If Pi-hole stops answering DNS, dnsmasq takes DNS (port 53) back so the
@@ -14,6 +14,7 @@ RECOVER_LIMIT=5   # good checks in a row before handing DNS back
 ALT_PORT=5354     # FTL's port while dnsmasq has 53 (also used by pihole.init)
 STATE=${PIHOLE_FAILSAFE_STATE:-/tmp/pihole-failsafe}
 LOCK=$STATE.lock
+OWNER=/usr/libexec/pihole/dns-owner
 
 log() { logger -t pihole-failsafe "$*"; }
 
@@ -37,35 +38,18 @@ count() {
 
 reset() { rm -f "$STATE/fails" "$STATE/goods"; }
 
-set_dnsmasq_port() {
-	if [ -n "$1" ]; then
-		uci set dhcp.@dnsmasq[0].port="$1"
-	else
-		uci -q delete dhcp.@dnsmasq[0].port
-	fi
-	uci commit dhcp
-}
-
 fall_back() {
-	# Give DNS back to dnsmasq on its original port (53 unless set otherwise)
-	set_dnsmasq_port "$(opt saved_dnsmasq_port)"
-	uci set pihole.main.failsafe_active=1
-	uci commit pihole
-	/etc/init.d/dnsmasq restart
+	"$OWNER" fall-back
 	# Restarted with failsafe_active=1, FTL moves to $ALT_PORT
 	/etc/init.d/pihole restart
 	log "Pi-hole did not answer DNS $FAIL_LIMIT times in a row; dnsmasq answers DNS now (blocking is off). Pi-hole keeps running on port $ALT_PORT and gets DNS back once it answers again."
 }
 
 recover() {
-	set_dnsmasq_port 0
-	uci -q delete pihole.main.failsafe_active
-	uci commit pihole
-	/etc/init.d/dnsmasq restart
+	"$OWNER" recover
 	/etc/init.d/pihole restart
 	log "Pi-hole answered DNS $RECOVER_LIMIT times in a row; it answers DNS again (blocking is on)."
 }
-
 
 # Give the services time to start after boot
 uptime_s=$(cut -d. -f1 "${PIHOLE_UPTIME:-/proc/uptime}")
@@ -77,11 +61,11 @@ find "$LOCK" -maxdepth 0 -mmin +5 -exec rmdir {} \; 2>/dev/null
 mkdir "$LOCK" 2>/dev/null || exit 0
 trap 'rmdir "$LOCK"' EXIT
 
-# Switched off: dnsmasq must answer DNS. apply-settings hands DNS over (and
+# Switched off: dnsmasq must answer DNS. dns-owner hands DNS over (and
 # logs it) only when dnsmasq does not have its port yet, e.g. when the
 # handover at switch-off was interrupted; otherwise it changes nothing
 if [ "$(opt enabled)" = 0 ]; then
-	"${PIHOLE_APPLY:-/usr/libexec/pihole/apply-settings}" dns_owner
+	"$OWNER" apply
 	exit 0
 fi
 

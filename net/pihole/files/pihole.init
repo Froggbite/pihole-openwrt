@@ -68,13 +68,14 @@ start_service() {
 		# Switched off: dnsmasq answers DNS again (without blocking). The
 		# failsafe repeats this every minute in case it is interrupted
 		logger -t pihole "Pi-hole is switched off (enabled=0): handing DNS to dnsmasq"
-		/usr/libexec/pihole/apply-settings dns_owner
+		/usr/libexec/pihole/dns-owner apply
 		return 0
 	fi
 
-	# First start: take port 53 over from dnsmasq. Without a clear main
-	# network that does not happen (3), and two DNS servers cannot share the port
-	/usr/libexec/pihole/apply-settings takeover
+	# Port 53 for Pi-hole (the first time, taken over from dnsmasq). Without
+	# a clear main network that does not happen (3), and two DNS servers
+	# cannot share the port
+	/usr/libexec/pihole/dns-owner take
 	[ $? = 3 ] && return 0
 
 	# Files FTL owns: config on flash, history, logs and temp files in RAM
