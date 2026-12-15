@@ -17,7 +17,7 @@ tree() { git rev-parse "HEAD:$1"; }
 {
 	echo "recipe $RECIPE, OpenWrt $VERSION, $PART"
 	if [ "$PART" = shared ]; then
-		for d in net/pihole net/pihole-web net/pihole-usb luci; do tree "$d"; done
+		for d in net/pihole net/pihole-web net/pihole-usb luci .github/scripts/build-shared.sh; do tree "$d"; done
 	else
 		tree net/pihole-ftl
 		# A new member must be tested with the engine, so it counts too

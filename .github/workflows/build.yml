@@ -141,8 +141,33 @@ jobs:
           path: part
           key: part-${{ matrix.part }}-${{ matrix.fingerprint }}
 
-      - name: Build with the OpenWrt SDK
-        if: steps.cache.outputs.cache-hit != 'true'
+      # Shared packages: nothing to compile, so their OpenWrt dependencies are
+      # not compiled either. The SDK and feeds are fixed per OpenWrt version.
+      - name: Saved SDK?
+        id: sdk
+        if: matrix.part == 'shared' && steps.cache.outputs.cache-hit != 'true' && github.event.inputs.rebuild != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/sdk
+          key: sdk-shared-1-${{ env.OPENWRT }}
+
+      - name: Get the SDK
+        if: matrix.part == 'shared' && steps.cache.outputs.cache-hit != 'true' && steps.sdk.outputs.cache-hit != 'true'
+        run: bash .github/scripts/build-shared.sh prepare ~/sdk "$OPENWRT"
+
+      - uses: actions/cache/save@v6
+        if: matrix.part == 'shared' && steps.cache.outputs.cache-hit != 'true' && steps.sdk.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: ~/sdk
+          key: sdk-shared-1-${{ env.OPENWRT }}
+
+      - name: Build the shared packages
+        if: matrix.part == 'shared' && steps.cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/build-shared.sh build ~/sdk "$OPENWRT" $PACKAGES
+
+      - name: Build the engine with the OpenWrt SDK
+        if: matrix.part != 'shared' && steps.cache.outputs.cache-hit != 'true'
         uses: openwrt/gh-action-sdk@main
         env:
           ARCH: ${{ matrix.sdk }}
@@ -156,7 +181,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           # Only this part's packages; the SDK also leaves built dependencies
-          # (and, for the shared part, an engine) under bin/packages
+          # under bin/packages
           rm -rf part; mkdir part
           for p in $PACKAGES; do
             found="$(find bin/packages -path "*/pihole/$p-[0-9]*.apk")"
@@ -193,8 +218,8 @@ jobs:
         run: |
           # Ubuntu 26.04 has the static emulators in qemu-user
           sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user-static bind9-dnsutils >/dev/null ||
-            sudo apt-get install -y -qq qemu-user bind9-dnsutils >/dev/null
+          sudo apt-get install -y -qq qemu-user-static >/dev/null ||
+            sudo apt-get install -y -qq qemu-user >/dev/null
           bash .github/scripts/engine-test.sh "${{ matrix.part }}" part architectures.json
           echo passed > tested
 

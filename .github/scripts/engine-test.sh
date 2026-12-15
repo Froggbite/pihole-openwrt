@@ -3,7 +3,8 @@
 # into an empty root with that architecture's own OpenWrt libraries, then run
 # it under QEMU user-mode emulation of such a CPU. Finds illegal
 # instructions, a wrong floating-point convention, and missing libraries.
-# Kernel differences are not covered; only a real router shows those.
+# Kernel differences are not covered; only a real router shows those. Nor is
+# answering DNS: FTL does not get that far under user-mode emulation.
 #
 #   engine-test.sh ENGINE PART_DIR MATRIX_JSON     needs static QEMU user emulators, sudo
 
@@ -22,8 +23,8 @@ cpu_of() {
 		arm_arm1176*) echo "arm arm1176" ;;
 		arm_arm926*) echo "arm arm926" ;;
 		arm_fa526) echo "arm sa1110" ;;		# ARMv4, like the FA526
-		arm_xscale) echo "arm pxa255" ;;
-		armeb_xscale) echo "armeb pxa255" ;;
+		arm_xscale) echo "arm arm926" ;;		# ARMv5TE like the XScale, which QEMU dropped
+		armeb_xscale) echo "armeb arm926" ;;
 		arm_cortex-a5_*|arm_cortex-a7*) echo "arm cortex-a7" ;;
 		arm_cortex-a8_*) echo "arm cortex-a8" ;;
 		arm_cortex-a9*) echo "arm cortex-a9" ;;
@@ -69,6 +70,7 @@ test_arch() {
 	sudo mount --bind /dev "$root/dev"; sudo mount -t proc proc "$root/proc"
 
 	ftl() { sudo timeout 120 chroot "$root" /qemu -cpu "$cpu" /usr/bin/pihole-FTL "$@" 2>&1; }
+	ftl_debug() { sudo timeout 120 chroot "$root" /qemu -cpu "$cpu" "$@" /usr/bin/pihole-FTL version 2>&1; }
 	local bad="" ver want
 	want="v$(sed -n 's/^PKG_VERSION:=//p' "$DIR/../../net/pihole-ftl/Makefile")"
 	ver="$(ftl version)"; [ "$ver" = "$want" ] || bad="$bad|version: ${ver:0:300}"
@@ -79,23 +81,17 @@ test_arch() {
 	out="$(sudo timeout 20 chroot "$root" /qemu -cpu "$cpu" /usr/libexec/pihole-ftl/as-pihole 2>&1)"
 	case "$out" in usage:*) ;; *) bad="$bad|as-pihole: ${out:0:300}" ;; esac
 
-	# Answer a DNS query. FTL does much at startup that user-mode emulation
-	# may not support, so no answer is reported but is not a failure
-	local dns="no DNS answer under emulation"
-	sudo env FTLCONF_dns_port=5399 FTLCONF_webserver_port= FTLCONF_dns_listeningMode=ALL \
-		timeout 60 chroot "$root" /qemu -cpu "$cpu" /usr/bin/pihole-FTL no-daemon > "$root.log" 2>&1 &
-	for _ in $(seq 20); do
-		sleep 2
-		dig +time=1 +tries=1 +short -p 5399 @127.0.0.1 pi.hole >/dev/null 2>&1 && { dns="answers DNS"; break; }
-	done
-	sudo pkill -f "chroot $root " 2>/dev/null; sudo pkill -f '/usr/bin/pihole-FTL no-daemon' 2>/dev/null; wait 2>/dev/null
-	[ "$dns" = "answers DNS" ] || tail -n 4 "$root.log" | cut -c1-200 | sed 's/^/      /'
+	if [ -n "$bad" ]; then
+		# Where it stopped: the last system calls and instructions
+		echo "    -- last system calls"; ftl_debug -strace | tail -n 12 | cut -c1-200 | sed 's/^/      /'
+		echo "    -- last instructions"; ftl_debug -d in_asm | tail -n 30 | cut -c1-120 | sed 's/^/      /'
+	fi
 	sudo umount "$root/proc" "$root/dev"
 
 	if [ -n "$bad" ]; then
 		echo "  FAIL $a (QEMU $q, $cpu)"; tr '|' '\n' <<<"$bad" | sed '/^$/d; s/^/    /'; return 1
 	fi
-	echo "  PASS $a (QEMU $q, $cpu; $dns)"
+	echo "  PASS $a (QEMU $q, $cpu)"
 }
 
 echo "== Engine $ENGINE"
