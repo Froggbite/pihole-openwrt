@@ -12,6 +12,7 @@ set -u
 ENGINE="$1" PART="$(cd "$2" && pwd)" MATRIX="$3"
 DIR="$(cd "$(dirname "$0")" && pwd)"
 fails=0
+OLD_QEMU="$(mktemp -d)"
 
 # Architecture -> QEMU program and CPU: the same model, or the closest one
 # that is not newer
@@ -23,8 +24,8 @@ cpu_of() {
 		arm_arm1176*) echo "arm arm1176" ;;
 		arm_arm926*) echo "arm arm926" ;;
 		arm_fa526) echo "arm sa1110" ;;		# ARMv4, like the FA526
-		arm_xscale) echo "arm arm926" ;;		# ARMv5TE like the XScale, which QEMU dropped
-		armeb_xscale) echo "armeb arm926" ;;
+		arm_xscale) echo "arm pxa255" ;;
+		armeb_xscale) echo "armeb pxa255" ;;
 		arm_cortex-a5_*|arm_cortex-a7*) echo "arm cortex-a7" ;;
 		arm_cortex-a8_*) echo "arm cortex-a8" ;;
 		arm_cortex-a9*) echo "arm cortex-a9" ;;
@@ -50,6 +51,22 @@ cpu_of() {
 	esac
 }
 
+# The QEMU program for a CPU type. ARM uses Debian 12's QEMU 7.2: newer ones
+# dropped the XScale, and give programs a clock function in Thumb code, which
+# the C library for ARMv4 without Thumb (fa526) cannot call, so it crashes.
+emulator() { # QEMU_ARCH DEST
+	case "$1" in
+	arm|armeb)
+		[ -s "$OLD_QEMU/qemu-$1-static" ] || docker run --rm -v "$OLD_QEMU:/out" debian:bookworm-slim sh -ec '
+			apt-get update -qq; apt-get install -y -qq --no-install-recommends qemu-user-static >/dev/null 2>&1
+			cp /usr/bin/qemu-arm-static /usr/bin/qemu-armeb-static /out/' || return 1
+		sudo cp "$OLD_QEMU/qemu-$1-static" "$2" ;;
+	*)
+		local emu="/usr/bin/qemu-$1-static"; [ -e "$emu" ] || emu="/usr/bin/qemu-$1"
+		sudo cp -L "$emu" "$2" ;;
+	esac
+}
+
 test_arch() {
 	local a="$1" t v q cpu root repos out
 	read -r t v < <(jq -r --arg a "$a" '.[] | select(.pkg_arch == $a) | "\(.target) \(.openwrt)"' "$MATRIX")
@@ -64,8 +81,7 @@ test_arch() {
 		apk $k add --initdb
 		apk $k "$@" --allow-untrusted --no-scripts add /part/pihole-ftl-*.apk' 2>&1)" ||
 		{ echo "  FAIL $a: the engine does not install"; echo "$out" | tail -n 15 | sed 's/^/    /'; return 1; }
-	local emu="/usr/bin/qemu-$q-static"; [ -e "$emu" ] || emu="/usr/bin/qemu-$q"
-	sudo cp -L "$emu" "$root/qemu" || return 1
+	emulator "$q" "$root/qemu" || { echo "  FAIL $a: no QEMU for $q"; return 1; }
 	sudo mkdir -p "$root/proc" "$root/dev" "$root/tmp" "$root/etc/pihole" "$root/var/log/pihole"
 	sudo mount --bind /dev "$root/dev"; sudo mount -t proc proc "$root/proc"
 
