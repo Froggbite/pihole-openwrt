@@ -197,11 +197,13 @@ step "One blocklist update at a time"
 update_running() { /usr/libexec/pihole/gravity-job running; }
 no_update() { ! update_running; }
 wait_for 180 "no update is running" no_update
-pihole -g > /tmp/g1.out 2>&1 &
-wait_for 20 "an update from the command line is seen" update_running
+# An update can take less than a second: hold its lock, as gravity.sh does
+flock -x /tmp/pihole/gravity.lock sleep 8 &
+sleep 1
+check "a running update is seen" update_running
 check "LuCI refuses a second one" sh -c "ubus call luci.pihole gravity | jsonfilter -e '@.error' | grep -q 'already running'"
-pihole -g > /tmp/g2.out 2>&1
-check "a second one on the command line waits, then works" sh -c 'grep -q "Waiting for another" /tmp/g2.out && grep -q Done /tmp/g1.out && grep -q Done /tmp/g2.out'
+pihole -g > /tmp/g.out 2>&1
+check "one on the command line waits, then works" sh -c 'grep -q "Waiting for another" /tmp/g.out && grep -q Done /tmp/g.out'
 
 step "seccomp: everything works with the filter enforced"
 check "dashboard blocklist update (filter on)" exercise
