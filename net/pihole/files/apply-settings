@@ -6,10 +6,9 @@
 
 FTL=${PIHOLE_FTL:-/usr/bin/pihole-FTL}
 GRAVITY_DB=${PIHOLE_GRAVITY_DB:-/etc/pihole/gravity.db}
-LOGDIR=/var/log/pihole
+GRAVITY_JOB=${PIHOLE_GRAVITY_JOB:-/usr/libexec/pihole/gravity-job}
 
 HTTPS_PORT=8443
-DOH_LIST=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/doh.txt
 PLAIN_UPSTREAMS='["9.9.9.9", "1.1.1.1"]'
 DOH_UPSTREAMS='["127.0.0.1#5053", "127.0.0.1#5054"]'
 
@@ -56,12 +55,11 @@ ftl_set() {
 
 # --- force_dns: all LAN DNS goes to this router ------------------------------
 apply_force_dns() {
-	local zone=""
+	local zone="" want=0
 	if [ -n "$MAIN" ] && hw_has_firewall; then zone="$(hw_net_zone "$MAIN")"; fi
-	if [ "$(opt force_dns 1)" = 1 ] && [ -z "$zone" ]; then
-		# No firewall, or the network is in none of its zones
-		doh_list 1
-	elif [ "$(opt force_dns 1)" = 1 ]; then
+	[ "$(opt force_dns 1)" != 1 ] || want=1
+	# No zone: no firewall, or the network is in none of its zones
+	if [ "$want" = 1 ] && [ -n "$zone" ]; then
 		# LAN clients asking any DNS server get this router's answer
 		uset firewall.pihole_dns redirect
 		uset firewall.pihole_dns.name 'Pi-hole: LAN DNS to this router'
@@ -78,37 +76,15 @@ apply_force_dns() {
 		uset firewall.pihole_dot.dest_port 853
 		uset firewall.pihole_dot.proto 'tcp udp'
 		uset firewall.pihole_dot.target REJECT
-		doh_list 1
-	else
+	elif [ "$want" = 0 ]; then
 		udel firewall.pihole_dns
 		udel firewall.pihole_dot
-		doh_list 0
 	fi
+	# Blocklist of public DNS-over-HTTPS servers, so browsers fall back to
+	# the router. On a first install there is no database yet: it is in
+	# adlists.list then (see uci-defaults)
+	"$GRAVITY_JOB" doh "$want" "$GRAVITY_DB"
 	commit_if_changed firewall /etc/init.d/firewall reload
-}
-
-# Blocklist of public DNS-over-HTTPS servers, so browsers fall back to the
-# router. Needs the gravity database; on a first install it is added to
-# adlists.list instead (see uci-defaults).
-doh_list() {
-	local want="$1" cur
-	[ -s "$GRAVITY_DB" ] || return 0
-	cur="$("$FTL" sqlite3 "$GRAVITY_DB" \
-		"SELECT enabled FROM adlist WHERE address = '$DOH_LIST';" 2>/dev/null)"
-	if [ -z "$cur" ]; then
-		[ "$want" = 1 ] || return 0
-		"$FTL" sqlite3 "$GRAVITY_DB" "INSERT INTO adlist (address, enabled, comment) \
-			VALUES ('$DOH_LIST', 1, 'Encrypted DNS servers (pihole option force_dns)');" ||
-			return 0
-	elif [ "$cur" != "$want" ]; then
-		"$FTL" sqlite3 "$GRAVITY_DB" \
-			"UPDATE adlist SET enabled = $want WHERE address = '$DOH_LIST';" || return 0
-	else
-		return 0
-	fi
-	# Rebuild the blocklist once FTL is up
-	# (1000: do not keep the service lock, see pihole.init)
-	(sleep 30; /usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1) 1000>&- &
 }
 
 # --- encrypted_dns: upstream queries over HTTPS --------------------------------

@@ -168,8 +168,10 @@ expect "apply: user's list untouched"   "$(list_groups "$SB")" 0
 expect "apply: user's group untouched"  "$(awk -F'|' '$1 == 5' "$S/groups")" "5|Teens|made in the dashboard|1"
 expect "apply: user's client untouched" "$(awk -F'|' '$1 == "192.168.1.50"' "$S/clients")" "192.168.1.50|mine|5"
 
+: > "$S/calls"
 out="$(sh "$TOOL" apply)"; rc=$?
 expect "apply again: nothing new -> 0"  "$rc" 0
+expect "apply again: no writes" "$(grep -cE '^(POST|PUT) /(groups|clients|lists)' "$S/calls")" 0
 
 # --- dashboard edits are undone ---------------------------------------------------
 sed -i "s/^$K|openwrt-kids|[^|]*|1$/$K|openwrt-kids|renamed|0/" "$S/groups"
@@ -251,14 +253,13 @@ rm -f "$S/down"
 # --- LuCI methods -------------------------------------------------------------------------
 printf '#!/bin/sh\nexit 1\n' > "$S/bin/ubus"; chmod +x "$S/bin/ubus"
 call() { sh "$PLUGIN" call "$@"; }
-rm -f /tmp/pihole/gravity-paused /tmp/luci-pihole-gravity.pid
+rm -f /tmp/pihole/gravity-paused
 
 out="$(call groups_info)"
 expect "rpcd groups_info"               "$(jf "$out" '@.devices[0].mac') $([ -n "$(jf "$out" '@.flash_free_kb')" ] && echo space)" "AA:BB:CC:DD:EE:01 space"
 out="$(echo '{"groups":[{"id":"kids","name":"Kids","enabled":true,"normal_lists":true,"extra":[],"url":["https://lists.example/new.txt"],"device":["AA:BB:CC:DD:EE:01"],"network":[]}]}' | call groups_save)"
 expect "rpcd groups_save: ok"           "$(jf "$out" '@.ok')" true
 expect "rpcd groups_save: update started" "$(jf "$out" '@.gravity_started')" true
-rm -f /tmp/luci-pihole-gravity.pid
 mkdir -p /tmp/pihole; echo "the USB drive is missing" > /tmp/pihole/gravity-paused
 out="$(echo '{"groups":[{"id":"kids","name":"Kids","enabled":true,"normal_lists":true,"extra":["social"],"url":[],"device":["AA:BB:CC:DD:EE:01"],"network":[]}]}' | call groups_save)"
 expect "rpcd groups_save: update paused" "$(jf "$out" '@.ok') $(jf "$out" '@.gravity_error' | grep -c paused)" "true 1"

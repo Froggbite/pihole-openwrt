@@ -59,8 +59,7 @@ hw_has_usb() { ls "$HW_SYS"/bus/usb/devices/usb* >/dev/null 2>&1; }
 
 # Why Pi-hole cannot run here, one reason per line; empty when it can
 hw_unsupported() {
-	local ram
-	ram="$(hw_ram_mb)"
+	local ram="${1:-$(hw_ram_mb)}"
 	[ "${ram:-0}" -ge "$HW_MIN_RAM" ] ||
 		echo "only ${ram:-0} MB RAM; Pi-hole needs a router with 64 MB or more"
 	hw_has_isolation ||
@@ -71,8 +70,7 @@ hw_unsupported() {
 # on a bare, emulated 64 MB router: 3 to 6 MB left during the install and
 # blocklist updates, before Wi-Fi and other packages take theirs.
 hw_low_memory() {
-	local ram
-	ram="$(hw_ram_mb)"
+	local ram="${1:-$(hw_ram_mb)}"
 	[ "${ram:-0}" -ge "$HW_FULL_RAM" ] ||
 		echo "only ${ram:-0} MB RAM: Pi-hole may run out of memory, most likely during blocklist updates. DNS then works without blocking until it is back"
 }
@@ -81,9 +79,9 @@ hw_low_memory() {
 # installed. Not counted when there is a blocklist already: it is what uses
 # the flash, and it fits.
 hw_profile() {
-	local free="${1:-$(hw_flash_mb)}"
+	local free="${1:-$(hw_flash_mb)}" ram="${2:-$(hw_ram_mb)}"
 	[ -s "$HW_ROOT/etc/pihole/gravity.db" ] && free=$HW_FULL_FLASH
-	if [ "$(hw_ram_mb)" -ge "$HW_FULL_RAM" ] && [ "${free:-0}" -ge "$HW_FULL_FLASH" ]; then
+	if [ "$ram" -ge "$HW_FULL_RAM" ] && [ "${free:-0}" -ge "$HW_FULL_FLASH" ]; then
 		echo full
 	else
 		echo small
@@ -117,12 +115,12 @@ hw_net_dhcp() {
 	[ "$(uci -q get "dhcp.$s.ignore")" != 1 ] && [ "$(uci -q get "dhcp.$s.dhcpv4")" != disabled ]
 }
 
-# The firewall zone a network belongs to: "index name"
-hw_zone_index() {
-	local i=0 n
+# Find the first firewall zone containing the requested option value.
+hw_find_zone() {
+	local i=0 value
 	while uci -q get "firewall.@zone[$i]" >/dev/null; do
-		for n in $(uci -q get "firewall.@zone[$i].network"); do
-			[ "$n" = "$1" ] && { echo "$i"; return 0; }
+		for value in $(uci -q get "firewall.@zone[$i].$1"); do
+			[ "$value" = "$2" ] && { echo "$i"; return 0; }
 		done
 		i=$((i + 1))
 	done
@@ -130,23 +128,18 @@ hw_zone_index() {
 }
 hw_net_zone() {
 	local i
-	i="$(hw_zone_index "$1")" && uci -q get "firewall.@zone[$i].name"
+	i="$(hw_find_zone network "$1")" && uci -q get "firewall.@zone[$i].name"
 }
 # The internet side: its zone hides other networks behind its own address
 hw_net_is_wan() {
 	local i
 	case "$1" in wan|wan6|wwan) return 0 ;; esac
-	i="$(hw_zone_index "$1")" && [ "$(uci -q get "firewall.@zone[$i].masq")" = 1 ]
+	i="$(hw_find_zone network "$1")" && [ "$(uci -q get "firewall.@zone[$i].masq")" = 1 ]
 }
 # Name of the internet side's firewall zone, * (any) when there is none
 hw_wan_zone() {
-	local i=0
-	while uci -q get "firewall.@zone[$i]" >/dev/null; do
-		[ "$(uci -q get "firewall.@zone[$i].masq")" = 1 ] &&
-			{ uci -q get "firewall.@zone[$i].name"; return 0; }
-		i=$((i + 1))
-	done
-	echo '*'
+	local i
+	if i="$(hw_find_zone masq 1)"; then uci -q get "firewall.@zone[$i].name"; else echo '*'; fi
 }
 
 # Networks that could be the main one: a fixed address and DHCP, not the

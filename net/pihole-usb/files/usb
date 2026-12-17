@@ -23,9 +23,10 @@ FLASH_SPARE_KB=2048
 say() { echo "$*"; logger -t pihole-usb "$*"; }
 die() { echo "Error: $*"; logger -t pihole-usb "Error: $*"; exit 1; }
 
-# Value of KEY in "block info" for /dev/$1 (e.g. blk sda TYPE)
+# Probe once for a command, including the devices and their partitions.
+snapshot_blocks() { BLOCK_INFO="$(block info 2>/dev/null)"; }
 blk() {
-	block info 2>/dev/null | grep "^/dev/$1:" | sed -n "s/.* $2=\"\([^\"]*\)\".*/\1/p" | head -n 1
+	printf '%s\n' "$BLOCK_INFO" | sed -n "\|^/dev/$1:|{s/.* $2=\"\([^\"]*\)\".*/\1/p;q;}"
 }
 
 # A whole USB disk such as sda (not a partition, not a name with odd characters)
@@ -81,6 +82,7 @@ start_pihole() {
 add_drives() {
 	local d dev size fs label p uuid mine
 	mine="$(uci -q get fstab.pihole_usb.uuid)"
+	snapshot_blocks
 	json_add_array drives
 	for d in "$SYS_BLOCK"/sd*; do
 		dev="${d##*/}"
@@ -135,6 +137,7 @@ cmd_status() {
 cmd_format() {
 	local dev="$1" m
 	is_usb_disk "$dev" || die "'$dev' is not a USB drive"
+	snapshot_blocks
 	in_use "$dev" && die "This drive holds Pi-hole's data. Choose Stop using first."
 
 	say "Erasing /dev/$dev and formatting it as ext4 for Pi-hole..."
@@ -151,6 +154,7 @@ cmd_format() {
 cmd_use() {
 	local dev="$1" uuid m
 	is_usb_disk "$dev" || die "'$dev' is not a USB drive"
+	snapshot_blocks
 	[ "$(blk "$dev" TYPE)" = ext4 ] && [ "$(blk "$dev" LABEL)" = pihole ] ||
 		die "The drive is not formatted for Pi-hole; format it first"
 	uuid="$(blk "$dev" UUID)"

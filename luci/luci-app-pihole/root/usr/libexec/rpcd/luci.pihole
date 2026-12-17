@@ -13,7 +13,7 @@ CLI_PW=/etc/pihole/cli_pw
 SID_HDR=/tmp/luci-pihole.sid
 VERSIONS=/etc/pihole/versions
 GRAVITY_LOG=/var/log/pihole/pihole_updateGravity.log
-GRAVITY_PID=/tmp/luci-pihole-gravity.pid
+GRAVITY_JOB=${PIHOLE_GRAVITY_JOB:-/usr/libexec/pihole/gravity-job}
 HTTPS_PORT=8443
 USB_TOOL="${PIHOLE_USB_TOOL:-/usr/libexec/pihole/usb}"
 USB_JOB=/tmp/luci-pihole-usb.job
@@ -30,29 +30,24 @@ GROUPS_TOOL="${PIHOLE_GROUPS_TOOL:-/usr/libexec/pihole/groups}"
 NL="
 "
 BODY=/tmp/luci-pihole.$$
-trap 'rm -f "$BODY" "$BODY.log"' EXIT
+trap 'rm -f "$BODY" "$BODY".*' EXIT
 
-# Pi-hole API helpers: opt, api, jget, jnum, urlenc (package pihole)
+# Pi-hole API helpers from package pihole
 . "${PIHOLE_API_LIB:-/usr/libexec/pihole/api-lib.sh}"
-
-version() { sed -n "s/^$1=//p" "$VERSIONS" 2>/dev/null | head -n 1; }
 
 ftl_running() {
 	[ "$(ubus call service list '{"name":"pihole"}' 2>/dev/null |
 		jsonfilter -e '@.pihole.instances.*.running' 2>/dev/null | head -n 1)" = true ]
 }
 
-gravity_running() {
-	local pid
-	pid="$(cat "$GRAVITY_PID" 2>/dev/null)"
-	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
-}
-
 # The last lines of the blocklist update log, without colours or \r
 gravity_log() {
 	[ -f "$GRAVITY_LOG" ] || return 0
-	tr '\r' '\n' < "$GRAVITY_LOG" | tr -d '\033' |
-		sed 's/\[[0-9;]*m//g; s/^[[:space:]]*//; s/[[:space:]]*$//' | grep -v '^$' | tail -n 20
+	tr '\r' '\n' < "$GRAVITY_LOG" | awk '
+		{ gsub(/\033|\[[0-9;]*m/, ""); gsub(/^[[:space:]]+|[[:space:]]+$/, "") }
+		length($0) > 0 { lines[count % 20] = $0; count++ }
+		END { for (i = count > 20 ? count - 20 : 0; i < count; i++) print lines[i % 20] }
+	'
 }
 
 dashboard_url() {
@@ -67,7 +62,7 @@ dashboard_url() {
 }
 
 do_status() {
-	local mem_total mem_avail v key update=0
+	local versions=/dev/null
 
 	json_init
 	json_add_boolean enabled "$([ "$(opt enabled 1)" = 1 ] && echo 1 || echo 0)"
@@ -76,30 +71,12 @@ do_status() {
 	json_add_boolean seccomp_available "$([ -s "/usr/share/pihole/seccomp/$(head -n 1 /etc/apk/arch 2>/dev/null).json" ] && [ -e /lib/libpreload-seccomp.so ] && echo 1 || echo 0)"
 	if ftl_running; then
 		json_add_boolean running 1
-		if api GET /stats/summary; then
-			json_add_int queries "$(jnum '@.queries.total')"
-			json_add_int blocked "$(jnum '@.queries.blocked')"
-			json_add_int cached "$(jnum '@.queries.cached')"
-			json_add_int forwarded "$(jnum '@.queries.forwarded')"
-			json_add_string percent_blocked "$(jget '@.queries.percent_blocked')"
-			json_add_int domains "$(jnum '@.gravity.domains_being_blocked')"
-		fi
-		if api GET /dns/blocking; then
-			json_add_string blocking "$(jget '@.blocking')"
-			v="$(jget '@.timer')"
-			case "$v" in
-				''|null) ;;
-				*) json_add_int timer "${v%%.*}" ;;
-			esac
-		fi
+		api_snapshot "$BODY.summary" /stats/summary
+		api_snapshot "$BODY.blocking" /dns/blocking
 	else
 		json_add_boolean running 0
+		: > "$BODY.summary"; : > "$BODY.blocking"
 	fi
-
-	mem_total="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
-	mem_avail="$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)"
-	json_add_int mem_total_kb "${mem_total:-0}"
-	json_add_int mem_available_kb "${mem_avail:-0}"
 
 	# USB storage: off | ok | missing | readonly, and the drive's space
 	json_add_string usb "$(usb_state)"
@@ -109,39 +86,74 @@ do_status() {
 	json_add_int usb_free_mb "${2:-0}"
 	[ -s "$USB_PAUSED" ] && json_add_string gravity_paused "$(cat "$USB_PAUSED")"
 
-	json_add_object versions
-	for key in CORE WEB FTL; do
-		json_add_string "$(echo "$key" | tr 'A-Z' 'a-z')" "$(version "${key}_VERSION")"
-		v="$(version "GITHUB_${key}_VERSION")"
-		[ -n "$v" ] && [ "$v" != "$(version "${key}_VERSION")" ] && update=1
-	done
-	json_close_object
-	json_add_boolean update_available "$update"
-
 	json_add_string dashboard "$(dashboard_url)"
-	json_add_boolean gravity_running "$(gravity_running && echo 1 || echo 0)"
-	json_add_array gravity_log
-	# Read from a file, not a pipe: a pipe would run the loop in a subshell
+	json_add_boolean gravity_running "$("$GRAVITY_JOB" running && echo 1 || echo 0)"
 	gravity_log > "$BODY.log"
-	while IFS= read -r v; do json_add_string "" "$v"; done < "$BODY.log"
-	json_close_array
+	[ ! -r "$VERSIONS" ] || versions="$VERSIONS"
+	json_dump | jq -c --rawfile summary "$BODY.summary" --rawfile blocking "$BODY.blocking" \
+		--rawfile versions "$versions" --rawfile memory /proc/meminfo --rawfile log "$BODY.log" '
+		def whole: (try tonumber catch 0) // 0 | if . < 0 then ceil else floor end;
+		def mem($key): [$memory | split("\n")[] | select(startswith($key + ":"))
+			| split("\t") | join(" ") | split(" ") | map(select(length > 0))[1] | whole][0] // 0;
+		def snapshots($text): try ($text | fromjson) catch {};
+		($versions | split("\n") | map(index("=") as $i | select($i != null)
+			| {key: .[:$i], value: .[$i+1:]}) | reverse | from_entries) as $releases
+		| .versions = (reduce ("CORE", "WEB", "FTL") as $key ({}; .[$key | ascii_downcase] = ($releases[$key + "_VERSION"] // "")))
+		| .update_available = any("CORE", "WEB", "FTL"; . as $key
+			| ($releases["GITHUB_" + $key + "_VERSION"] // "") as $remote
+			| $remote != "" and $remote != ($releases[$key + "_VERSION"] // ""))
+		| .mem_total_kb = mem("MemTotal") | .mem_available_kb = mem("MemAvailable")
+		| .gravity_log = ($log | split("\n") | map(select(length > 0)))
+		| if $summary == "" then . else . + ($summary | snapshots(.) | {
+			queries: (.queries.total | whole), blocked: (.queries.blocked | whole),
+			cached: (.queries.cached | whole), forwarded: (.queries.forwarded | whole),
+			percent_blocked: (.queries.percent_blocked // "" | tostring), domains: (.gravity.domains_being_blocked | whole)
+		}) end
+		| if $blocking == "" then . else . + ($blocking | snapshots(.)
+			| {blocking: (.blocking // "")} + if .timer == null then {} else {timer: (.timer | whole)} end) end
+	'
+}
+
+# Each response stays in a separate file for the single JSON pass.
+api_snapshot() {
+	local BODY="$1"
+	api GET "$2" || : > "$BODY"
+}
+
+rpc_error() {
+	json_init
+	json_add_boolean ok 0
+	json_add_string error "$1"
 	json_dump
 }
 
-# Today's details for the Overview page: activity per 10 minutes, recently
-# blocked domains, devices (all queries and blocked ones), upstream servers.
-# Each part is a JSON value straight from Pi-hole's API, [] when missing.
+# Read the five read-only views of activity with one authenticated session.
 do_insights() {
-	local history='[]' recent='[]' clients='[]' clients_blocked='[]' upstreams='[]'
-	if ftl_running; then
-		api GET /history && history="$(jget '@.history')"
-		api GET '/stats/recent_blocked?count=10' && recent="$(jget '@.blocked')"
-		api GET '/stats/top_clients?count=50' && clients="$(jget '@.clients')"
-		api GET '/stats/top_clients?blocked=true&count=50' && clients_blocked="$(jget '@.clients')"
-		api GET /stats/upstreams && upstreams="$(jget '@.upstreams')"
+	local codes
+	if ! ftl_running; then
+		printf '%s\n' '{"history":[],"recent":[],"clients":[],"clients_blocked":[],"upstreams":[]}'
+		return
 	fi
-	printf '{"history":%s,"recent":%s,"clients":%s,"clients_blocked":%s,"upstreams":%s}\n' \
-		"${history:-[]}" "${recent:-[]}" "${clients:-[]}" "${clients_blocked:-[]}" "${upstreams:-[]}"
+	api_snapshot "$BODY.history" /history
+	# Reuse one connection. If any transfer fails, try each read independently
+	# so a partial failure or an expired session still yields the available data.
+	codes="$(curl -s -m 3 -H "@$SID_HDR" -w '%{http_code}\n' \
+		-o "$BODY.recent" "$API_BASE/stats/recent_blocked?count=10" \
+		-o "$BODY.clients" "$API_BASE/stats/top_clients?count=50" \
+		-o "$BODY.blocked" "$API_BASE/stats/top_clients?blocked=true&count=50" \
+		-o "$BODY.upstreams" "$API_BASE/stats/upstreams")"
+	if [ "$codes" != "200${NL}200${NL}200${NL}200" ]; then
+		api_snapshot "$BODY.recent" '/stats/recent_blocked?count=10'
+		api_snapshot "$BODY.clients" '/stats/top_clients?count=50'
+		api_snapshot "$BODY.blocked" '/stats/top_clients?blocked=true&count=50'
+		api_snapshot "$BODY.upstreams" /stats/upstreams
+	fi
+	jq -nc --rawfile history "$BODY.history" --rawfile recent "$BODY.recent" \
+		--rawfile clients "$BODY.clients" --rawfile blocked "$BODY.blocked" --rawfile upstreams "$BODY.upstreams" '
+		def items($body; $key): (try ($body | fromjson | .[$key]) catch null) | if type == "array" then . else [] end;
+		{history: items($history; "history"), recent: items($recent; "blocked"), clients: items($clients; "clients"),
+		 clients_blocked: items($blocked; "clients"), upstreams: items($upstreams; "upstreams")}
+	'
 }
 
 # An exact host name: letters, digits, - and _, dot-separated labels, one line
@@ -175,53 +187,25 @@ lookup() {
 	fi
 }
 
-# Before allowing or blocking: does the domain exist, and which of Pi-hole's
-# lists hold it today (allowlist/blocklist entries and blocklists)
+check_target() {
+	if ! valid_domain "$1"; then rpc_error "Not a valid domain name"; return 1; fi
+	if ! ftl_running; then rpc_error "Pi-hole is not running"; return 1; fi
+}
+
+# Check DNS and Pi-hole's own entries and blocklists before changing a domain.
 do_check() {
-	local input domain v first=1
+	local input domain
 	read -r input
 	domain="$(jsonfilter -s "$input" -e '@.domain' 2>/dev/null | tr 'A-Z' 'a-z')"
-	json_init
-	if ! valid_domain "$domain"; then
-		json_add_boolean ok 0; json_add_string error "Not a valid domain name"; json_dump; return
-	fi
-	if ! ftl_running; then
-		json_add_boolean ok 0; json_add_string error "Pi-hole is not running"; json_dump; return
-	fi
-	json_add_boolean ok 1
-	json_add_string domain "$domain"
-
+	check_target "$domain" || return 0
 	lookup "$domain" > "$BODY.log"
-	json_add_array addresses
-	while IFS= read -r v; do
-		if [ "$first" = 1 ]; then first=0; continue; fi
-		json_add_string "" "$v"
-	done < "$BODY.log"
-	json_close_array
-	json_add_string exists "$(head -n 1 "$BODY.log")"
-
-	# Entries on your own lists, and blocklists that hold the domain
-	json_add_array lists
-	if api GET "/search/$domain?partial=false&N=20"; then
-		jget '@.search.domains[*]' > "$BODY.log"
-		while IFS= read -r v; do
-			json_add_object ""
-			json_add_string type "$(jsonfilter -s "$v" -e '@.type' 2>/dev/null)"
-			json_add_string kind "$(jsonfilter -s "$v" -e '@.kind' 2>/dev/null)"
-			json_add_string domain "$(jsonfilter -s "$v" -e '@.domain' 2>/dev/null)"
-			json_close_object
-		done < "$BODY.log"
-		jget '@.search.gravity[*]' > "$BODY.log"
-		while IFS= read -r v; do
-			json_add_object ""
-			json_add_string type "$(jsonfilter -s "$v" -e '@.type' 2>/dev/null)"
-			json_add_string kind list
-			json_add_string address "$(jsonfilter -s "$v" -e '@.address' 2>/dev/null)"
-			json_close_object
-		done < "$BODY.log"
-	fi
-	json_close_array
-	json_dump
+	api_snapshot "$BODY.summary" "/search/$domain?partial=false&N=20"
+	jq -nc --arg domain "$domain" --rawfile lookup "$BODY.log" --rawfile reply "$BODY.summary" '
+		($lookup | split("\n")) as $lines | (try ($reply | fromjson | .search) catch {}) as $search
+		| {ok: true, domain: $domain, exists: ($lines[0] // ""), addresses: ($lines[1:] | map(select(length > 0))),
+		   lists: ([($search.domains // [])[] | {type, kind, domain}] +
+		           [($search.gravity // [])[] | {type, kind: "list", address}])}
+	'
 }
 
 do_blocking() {
@@ -257,39 +241,25 @@ do_blocking() {
 	json_dump
 }
 
-do_restart() {
+restart_soon() {
 	# In the background: a restart can take longer than rpcd waits
 	( sleep 1; /etc/init.d/pihole restart ) </dev/null >/dev/null 2>&1 &
-	json_init
-	json_add_boolean ok 1
-	json_dump
+}
+
+do_restart() {
+	restart_soon
+	printf '{"ok":true}\n'
 }
 
 # Starts a blocklist update in the background; prints why not, if it cannot
-start_gravity() {
-	if gravity_running; then
-		echo "A blocklist update is already running"
-		return 1
-	elif [ -s "$USB_PAUSED" ]; then
-		echo "Blocklist updates are paused: $(cat "$USB_PAUSED")"
-		return 1
-	fi
-	mkdir -p "${GRAVITY_LOG%/*}"
-	(
-		/usr/bin/pihole -g > "$GRAVITY_LOG" 2>&1
-		rm -f "$GRAVITY_PID"
-	) </dev/null >/dev/null 2>&1 &
-	echo $! > "$GRAVITY_PID"
-}
-
 do_gravity() {
 	local why
 	json_init
-	if why="$(start_gravity)"; then
+	if why="$("$GRAVITY_JOB" start)"; then
 		json_add_boolean ok 1
 	else
 		json_add_boolean ok 0
-		json_add_string error "$why"
+		json_add_string error "${why:-Could not start the blocklist update}"
 	fi
 	json_dump
 }
@@ -300,17 +270,11 @@ do_domain() {
 	domain="$(jsonfilter -s "$input" -e '@.domain' 2>/dev/null | tr 'A-Z' 'a-z')"
 	list="$(jsonfilter -s "$input" -e '@.list' 2>/dev/null)"
 
-	json_init
 	case "$list" in
 		allow|deny) ;;
-		*) json_add_boolean ok 0; json_add_string error "Unknown list: choose allow or block"; json_dump; return ;;
+		*) rpc_error "Unknown list: choose allow or block"; return ;;
 	esac
-	if ! valid_domain "$domain"; then
-		json_add_boolean ok 0; json_add_string error "Not a valid domain name"; json_dump; return
-	fi
-	if ! ftl_running; then
-		json_add_boolean ok 0; json_add_string error "Pi-hole is not running"; json_dump; return
-	fi
+	check_target "$domain" || return 0
 
 	if api POST "/domains/$list/exact" "$(json_init; json_add_string domain "$domain";
 		json_add_string comment "Added in LuCI"; json_dump)"; then
@@ -339,17 +303,14 @@ do_power() {
 	local input on
 	read -r input
 	on="$(jsonfilter -s "$input" -e '@.on' 2>/dev/null)"
-	json_init
 	case "$on" in
 		true) uci set pihole.main.enabled=1 ;;
 		false) uci set pihole.main.enabled=0 ;;
-		*) json_add_boolean ok 0; json_add_string error "on must be true or false"; json_dump; return ;;
+		*) rpc_error "on must be true or false"; return ;;
 	esac
-	uci commit pihole
-	# In the background: a restart can take longer than rpcd waits
-	( sleep 1; /etc/init.d/pihole restart ) </dev/null >/dev/null 2>&1 &
-	json_add_boolean ok 1
-	json_dump
+	uci commit pihole || { rpc_error "Could not save the Pi-hole setting"; return; }
+	restart_soon
+	printf '{"ok":true}\n'
 }
 
 # The facts saved by /usr/libexec/pihole/detect, with the profile in use
@@ -401,23 +362,22 @@ do_usb_run() {
 	action="$(jsonfilter -s "$input" -e '@.action' 2>/dev/null)"
 	device="$(jsonfilter -s "$input" -e '@.device' 2>/dev/null)"
 
-	json_init
 	case "$action" in
 		install) ;;
 		setup)
 			case "$device" in
 				sd[a-z]|sd[a-z][a-z]) ;;
-				*) json_add_boolean ok 0; json_add_string error "Not a USB drive name"; json_dump; return ;;
+				*) rpc_error "Not a USB drive name"; return ;;
 			esac
 			;;
 		release|eject) ;;
-		*) json_add_boolean ok 0; json_add_string error "Unknown action"; json_dump; return ;;
+		*) rpc_error "Unknown action"; return ;;
 	esac
 	if [ "$action" != install ] && [ ! -x "$USB_TOOL" ]; then
-		json_add_boolean ok 0; json_add_string error "USB support is not installed"; json_dump; return
+		rpc_error "USB support is not installed"; return
 	fi
 	if usb_job_running; then
-		json_add_boolean ok 0; json_add_string error "A USB storage change is already running"; json_dump; return
+		rpc_error "A USB storage change is already running"; return
 	fi
 
 	echo "$action" > "$USB_JOB"
@@ -433,8 +393,7 @@ do_usb_run() {
 		rm -f "$USB_JOB_PID"
 	) </dev/null > "$USB_JOB_LOG" 2>&1 &
 	echo $! > "$USB_JOB_PID"
-	json_add_boolean ok 1
-	json_dump
+	printf '{"ok":true}\n'
 }
 
 # --- device groups ---
@@ -460,9 +419,10 @@ do_groups_save() {
 	printf '%s\n' "$input" | "$GROUPS_TOOL" save > "$BODY.log" 2>&1
 	rc=$?
 	json_init
-	if [ "$rc" = 1 ] && ! grep -q '^Saved ' "$BODY.log"; then
+	if [ "$rc" -gt 2 ] || { [ "$rc" = 1 ] && ! grep -q '^Saved ' "$BODY.log"; }; then
 		json_add_boolean ok 0
-		json_add_string error "$(sed -n 's/^Error: //p' "$BODY.log" | tail -n 1)"
+		why="$(sed -n 's/^Error: //p' "$BODY.log" | tail -n 1)"
+		json_add_string error "${why:-Could not save device groups}"
 		json_dump
 		return
 	fi
@@ -473,10 +433,10 @@ do_groups_save() {
 	while IFS= read -r why; do json_add_string "" "$why"; done < "$BODY"
 	json_close_array
 	if [ "$rc" = 2 ]; then
-		if why="$(start_gravity)"; then
+		if why="$("$GRAVITY_JOB" start)"; then
 			json_add_boolean gravity_started 1
 		else
-			json_add_string gravity_error "$why"
+			json_add_string gravity_error "${why:-Could not start the blocklist update}"
 		fi
 	fi
 	json_dump

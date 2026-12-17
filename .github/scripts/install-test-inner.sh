@@ -93,7 +93,7 @@ exercise() {
 		BODY=/tmp/ci-api.body SID_HDR=/tmp/ci-api.sid
 		. /usr/libexec/pihole/api-lib.sh
 		login >/dev/null 2>&1
-		curl -s -m 300 -X POST -H "@$SID_HDR" "$(api_url /action/gravity)" > /tmp/ci-gravity.out 2>&1
+		curl -s -m 300 -X POST -H "@$SID_HDR" "$API_BASE/action/gravity" > /tmp/ci-gravity.out 2>&1
 	)
 	grep -q 'Done' /tmp/ci-gravity.out
 }
@@ -105,7 +105,7 @@ running_checks() {
 	check "FTL runs as the pihole user" runs_as_pihole
 	wait_for 60 "dashboard answers on 8443" dashboard
 }
-# The first download starts 20 s after Pi-hole; opening the database before
+# The first download starts when Pi-hole answers DNS; opening the database before
 # that (as cli_deny does) would leave an empty one
 blocklist_ready() { grep -q 'Done' /var/log/pihole/pihole_updateGravity.log 2>/dev/null && [ -s /etc/pihole/gravity.db ]; }
 make_state() {
@@ -129,6 +129,8 @@ if [ "$PREVIOUS" = 1 ]; then
 	check "installer" $INSTALL
 	running_checks
 	make_state
+	# A different time for the weekly blocklist update
+	sed -i '/# pihole-gravity$/s/^59 1 /13 3 /' /etc/crontabs/root
 	# An edit made on the router to Pi-hole's init script must not keep
 	# the old script through the upgrade (apk would leave .apk-new). Right
 	# after a release this build is the same version: nothing is replaced
@@ -170,6 +172,8 @@ if [ "$PREVIOUS" = 1 ]; then
 	check "device group still saved" sh -c '[ "$(uci -q get pihole.ci.name)" = CI ]'
 	check "device group still in Pi-hole" group_in_pihole
 	check "detected settings filled in" sh -c '[ "$(uci -q get pihole.main.lan_network) $(uci -q get pihole.main.profile)" = "lan full" ]'
+	check "weekly update uses the queue, at the time set on the router" \
+		sh -c 'grep "# pihole-gravity" /etc/crontabs/root | grep -qx "13 3 .*/gravity-job queue .*"'
 	if [ $NEWER = 1 ]; then
 		check "edited init script replaced" sh -c '[ ! -e /etc/init.d/pihole.apk-new ] && ! grep -q "edited on the router" /etc/init.d/pihole'
 		check "edited copy kept as .local-edit" grep -q "edited on the router" /etc/init.d/pihole.local-edit
@@ -188,6 +192,16 @@ step "LuCI backend"
 apk add $FLAGS luci-app-pihole >/tmp/luci.out 2>&1 || cat /tmp/luci.out
 /etc/init.d/rpcd restart; sleep 2
 check "status says running" sh -c 'ubus call luci.pihole status | jsonfilter -e "@.running" | grep -qx true'
+
+step "One blocklist update at a time"
+update_running() { /usr/libexec/pihole/gravity-job running; }
+no_update() { ! update_running; }
+wait_for 180 "no update is running" no_update
+pihole -g > /tmp/g1.out 2>&1 &
+wait_for 20 "an update from the command line is seen" update_running
+check "LuCI refuses a second one" sh -c "ubus call luci.pihole gravity | jsonfilter -e '@.error' | grep -q 'already running'"
+pihole -g > /tmp/g2.out 2>&1
+check "a second one on the command line waits, then works" sh -c 'grep -q "Waiting for another" /tmp/g2.out && grep -q Done /tmp/g1.out && grep -q Done /tmp/g2.out'
 
 step "seccomp: everything works with the filter enforced"
 check "dashboard blocklist update (filter on)" exercise

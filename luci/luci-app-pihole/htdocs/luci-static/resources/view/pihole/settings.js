@@ -3,6 +3,7 @@
 'require form';
 'require rpc';
 'require ui';
+'require view.pihole.widgets as widgets';
 'require dom';
 
 // SPDX-License-Identifier: EUPL-1.2
@@ -10,6 +11,8 @@
 // (/etc/config/pihole). Pi-hole's own settings (blocklists, upstream servers,
 // password) are in its dashboard. Save & Apply restarts Pi-hole through the
 // package's reload trigger.
+
+const { button, confirmAction, fmtSize } = widgets;
 
 const callUsbStatus = rpc.declare({ object: 'luci.pihole', method: 'usb_status' });
 const callUsbRun = rpc.declare({ object: 'luci.pihole', method: 'usb_run', params: [ 'action', 'device' ] });
@@ -23,30 +26,6 @@ const CSS = `
 .ph-note { padding:.6em 1em; border-left:5px solid #d9a000; background:rgba(217,160,0,.15); border-radius:4px; margin:.5em 0; }
 .ph-note.bad { border-color:#d0342c; background:rgba(208,52,44,.12); }
 `;
-
-// "850 MB", "12.3 GB"
-function fmtSize(mb) {
-	mb = Number(mb) || 0;
-	return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
-}
-
-function button(label, cls, handler) {
-	return E('button', { 'class': 'cbi-button ' + cls, 'click': handler }, label);
-}
-
-// A dialog with Cancel and one confirming button; resolves to true or false
-function confirmAction(title, text, okLabel, okClass) {
-	return new Promise(resolve => {
-		const close = answer => { ui.hideModal(); resolve(answer); };
-		ui.showModal(title, [
-			E('p', text),
-			E('div', { 'class': 'right' }, [
-				button(_('Cancel'), 'cbi-button-neutral', () => close(false)), ' ',
-				button(okLabel, okClass, () => close(true))
-			])
-		]);
-	});
-}
 
 const JOB_TITLES = {
 	install: _('Installing USB support'),
@@ -167,34 +146,12 @@ return view.extend({
 
 	// Progress of a USB job in a dialog, until it finishes
 	showJob(action) {
-		const log = E('pre', { 'class': 'ph-log' }, _('Starting…'));
-		const state = E('p', { 'class': 'spinning' }, _('This can take a few minutes. It keeps running if you close this.'));
-		let open = true;
-		const close = () => { open = false; ui.hideModal(); this.refreshUsb(); };
-
-		ui.showModal(JOB_TITLES[action] || _('USB storage'), [
-			state, log,
-			E('div', { 'class': 'right' }, button(_('Close'), 'cbi-button-neutral', close))
-		]);
-
-		const step = () => {
-			if (!open) return;
-			callUsbStatus().then(u => {
-				const lines = u.job_log || [];
-				if (lines.length) {
-					log.textContent = lines.join('\n');
-					log.scrollTop = log.scrollHeight;
-				}
-				if (u.job_running)
-					return window.setTimeout(step, 2000);
-				state.classList.remove('spinning');
-				state.textContent = u.job_ok
-					? _('Done.')
-					: _('This did not finish. The log above shows why; nothing else was changed.');
-				this.renderUsb(u);
-			}).catch(() => window.setTimeout(step, 4000));
-		};
-		window.setTimeout(step, 1500);
+		widgets.progress(callUsbStatus, {
+			title: JOB_TITLES[action] || _('USB storage'), delay: 1500, log: 'job_log', running: 'job_running',
+			message: _('This can take a few minutes. It keeps running if you close this.'),
+			result: u => u.job_ok ? _('Done.') : _('This did not finish. The log above shows why; nothing else was changed.'),
+			close: () => this.refreshUsb(), finish: u => this.renderUsb(u)
+		});
 	},
 
 	/* ---- What the install detected (read-only) ---- */

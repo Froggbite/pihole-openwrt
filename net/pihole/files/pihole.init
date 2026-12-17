@@ -8,6 +8,7 @@ STOP=89
 USE_PROCD=1
 
 PROG=/usr/bin/pihole-FTL
+GRAVITY_JOB=${PIHOLE_GRAVITY_JOB:-/usr/libexec/pihole/gravity-job}
 CAPABILITIES=/etc/capabilities/pihole-ftl.json
 PIDFILE=/run/pihole-FTL.pid
 RAMDIR=/tmp/pihole
@@ -28,14 +29,6 @@ SECCOMP_LIB=/lib/libpreload-seccomp.so
 # restart, also the failsafe's, would wait until the work is done
 in_background() {
 	( "$@" ) 1000>&- </dev/null >/dev/null 2>&1 &
-}
-
-# One at a time: a second start during the first download does not need its own
-first_download() {
-	exec 9>/var/lock/pihole-first-download.lock
-	flock -n 9 || return 0
-	sleep 20
-	/usr/bin/pihole -g >"$LOGDIR/pihole_updateGravity.log" 2>&1
 }
 
 # Once, however often the package's setup asks for a start
@@ -240,13 +233,15 @@ start_service() {
 	in_background /usr/libexec/pihole/groups apply --wait
 
 	# First start (or a failed first download): build the blocklist database
-	# once DNS is up.
+	# once DNS is up. Otherwise go on with an update this start interrupted
 	if [ ! -s "$gravity" ]; then
 		# An empty file (a power cut, or opened with sqlite3 too early) is
 		# replaced by the update, from Pi-hole's latest backup. Without one
 		# yet, every update would fail on it
 		[ -e "${gravity%/*}/gravity_backups/gravity.db.1" ] || rm -f "$gravity"
-		in_background first_download
+		"$GRAVITY_JOB" missing "$gravity"
+	else
+		"$GRAVITY_JOB" resume
 	fi
 }
 

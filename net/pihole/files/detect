@@ -18,21 +18,34 @@ add_flag() { # NAME COMMAND...
 	if "$@"; then json_add_boolean "$n" 1; else json_add_boolean "$n" 0; fi
 }
 
-save_facts() {
-	local n main line
-	main="$(hw_main_network)"
+add_lines() {
+	local line
+	json_add_array "$1"
+	while IFS= read -r line; do [ -z "$line" ] || json_add_string "" "$line"; done <<-EOF
+		$2
+	EOF
+	json_close_array
+}
+
+save_and_report() {
+	local n main address others model arch ram flash profile unsupported warning
+	main="$(hw_main_network)"; address="$([ -n "$main" ] && hw_net_ip "$main")"
+	others="$(hw_other_networks "$main")"
+	model="$(hw_model)"; arch="$(hw_arch)"
+	ram="$(hw_ram_mb)"; flash="$(hw_flash_mb)"; profile="$(hw_profile "$flash" "$ram")"
+	unsupported="$(hw_unsupported "$ram")"; warning="$(hw_low_memory "$ram")"
 	json_init
-	json_add_string model "$(hw_model)"
+	json_add_string model "$model"
 	json_add_string board "$(hw_board)"
-	json_add_string arch "$(hw_arch)"
-	json_add_int ram_mb "$(hw_ram_mb)"
-	json_add_int flash_free_mb "$(hw_flash_mb)"
-	json_add_string profile "$(hw_profile)"
+	json_add_string arch "$arch"
+	json_add_int ram_mb "$ram"
+	json_add_int flash_free_mb "$flash"
+	json_add_string profile "$profile"
 	json_add_string main_network "$main"
-	json_add_string main_address "$([ -n "$main" ] && hw_net_ip "$main")"
+	json_add_string main_address "$address"
 	json_add_string main_zone "$([ -n "$main" ] && hw_net_zone "$main")"
 	json_add_array other_networks
-	for n in $(hw_other_networks "$main"); do json_add_string "" "$n"; done
+	for n in $others; do json_add_string "" "$n"; done
 	json_close_array
 	json_add_object features
 	add_flag isolation hw_has_isolation
@@ -42,32 +55,21 @@ save_facts() {
 	add_flag luci hw_has_luci
 	add_flag usb hw_has_usb
 	json_close_object
-	json_add_array usb_drives
-	hw_usb_drives > "$FACTS.usb"
-	while IFS= read -r line; do json_add_string "" "$line"; done < "$FACTS.usb"
-	json_close_array
-	json_add_array unsupported
-	hw_unsupported > "$FACTS.usb"
-	while IFS= read -r line; do json_add_string "" "$line"; done < "$FACTS.usb"
-	json_close_array
-	rm -f "$FACTS.usb"
+	add_lines usb_drives "$(hw_usb_drives)"
+	add_lines unsupported "$unsupported"
 	# Written in one go, so a power cut leaves no half file
 	json_dump > "$FACTS.new" && mv -f "$FACTS.new" "$FACTS"
-}
-
-summary() {
-	local main others
-	echo "Router:         $(hw_model) ($(hw_arch))"
-	echo "RAM and flash:  $(hw_ram_mb) MB RAM, $(hw_flash_mb) MB free flash: $(hw_profile) profile"
-	if main="$(hw_main_network)"; then
-		others="$(echo $(hw_other_networks "$main"))"
-		echo "Main network:   $main ($(hw_net_ip "$main"))${others:+; also: $others}"
+	echo "Router:         $model ($arch)"
+	echo "RAM and flash:  $ram MB RAM, $flash MB free flash: $profile profile"
+	if [ -n "$main" ]; then
+		set -- $others
+		echo "Main network:   $main ($address)${*:+; also: $*}"
 	else
 		echo "Main network:   not clear; possible: $(echo $(hw_lan_candidates))"
 		echo "                uci set pihole.main.lan_network=NAME; uci commit pihole"
 	fi
-	hw_unsupported | sed 's/^/Not supported:  /'
-	hw_low_memory | sed 's/^/Warning:        /'
+	[ -z "$unsupported" ] || printf '%s\n' "$unsupported" | sed 's/^/Not supported:  /'
+	[ -z "$warning" ] || printf 'Warning:        %s\n' "$warning"
 }
 
 # set_missing OPTION VALUE: only when unset, or with --again
@@ -91,7 +93,7 @@ touch /etc/config/pihole
 AGAIN=""
 [ "$2" = --again ] && AGAIN=1
 case "$1" in
-	'') save_facts; summary ;;
-	apply) apply; save_facts; summary ;;
+	'') save_and_report ;;
+	apply) apply; save_and_report ;;
 	*) echo "usage: $0 [apply [--again]]" >&2; exit 1 ;;
 esac

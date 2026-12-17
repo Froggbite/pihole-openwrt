@@ -3,6 +3,7 @@
 'require rpc';
 'require poll';
 'require ui';
+'require view.pihole.widgets as widgets';
 'require dom';
 
 // SPDX-License-Identifier: EUPL-1.2
@@ -10,6 +11,8 @@
 // today's numbers, allowing or blocking a domain (checked first), today's
 // activity, recent blocks, devices and DNS answers, and the service.
 // All data comes from the rpcd backend /usr/libexec/rpcd/luci.pihole.
+
+const { button, confirmAction, fmtNumber, fmtSize } = widgets;
 
 const callStatus = rpc.declare({ object: 'luci.pihole', method: 'status' });
 const callInsights = rpc.declare({ object: 'luci.pihole', method: 'insights' });
@@ -62,10 +65,6 @@ const CSS = `
 .ph-good { color:#2e9d4b; } .ph-alert { color:#c47f00; } .ph-stop { color:#d0342c; }
 `;
 
-function fmtNumber(n) {
-	return (n != null) ? Number(n).toLocaleString() : '–';
-}
-
 function fmtDuration(s) {
 	s = Math.max(0, Math.round(s));
 	const h = Math.floor(s / 3600);
@@ -88,12 +87,6 @@ function result(res, okText) {
 	else
 		notify((res && res.error) || _('The request failed'), true);
 	return !!(res && res.ok);
-}
-
-// "850 MB", "12.3 GB"
-function fmtSize(mb) {
-	mb = Number(mb) || 0;
-	return mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : Math.round(mb) + ' MB';
 }
 
 // A warning about the USB drive, or null when there is nothing to say
@@ -121,24 +114,6 @@ function groupsByIp(info) {
 	return map;
 }
 
-function button(label, cls, handler) {
-	return E('button', { 'class': 'cbi-button ' + cls, 'click': handler }, label);
-}
-
-// A dialog with Cancel and one confirming button; resolves to true or false
-function confirmAction(title, text, okLabel, okClass) {
-	return new Promise(resolve => {
-		const close = answer => { ui.hideModal(); resolve(answer); };
-		ui.showModal(title, [
-			E('p', text),
-			E('div', { 'class': 'right' }, [
-				button(_('Cancel'), 'cbi-button-neutral', () => close(false)), ' ',
-				button(okLabel, okClass, () => close(true))
-			])
-		]);
-	});
-}
-
 // "https://Ads.Example.com:443/path" → "ads.example.com"
 function cleanDomain(text) {
 	return String(text || '').trim().toLowerCase()
@@ -150,6 +125,30 @@ function cleanDomain(text) {
 
 function show(node, visible) {
 	node.classList.toggle('ph-hidden', !visible);
+}
+
+function bannerStatus(st, pauseEnds) {
+	if (!st.enabled) return ['ph-off', 'power', _('Pi-hole is off'),
+		_('The router answers DNS itself, so nothing is blocked.')];
+	if (st.failsafe_active) return ['ph-bad', 'recover', _('Pi-hole is not answering'),
+		_('The router answers DNS for now (nothing is blocked) and hands it back as soon as Pi-hole recovers.')];
+	if (!st.running) return ['ph-bad', 'recover', _('Pi-hole is not running'),
+		_('Restart it, or check the system log (Status → System Log) for "pihole".')];
+	if (st.blocking == 'enabled') return ['ph-ok', 'pause', _('Blocking is on'),
+		_('Ads and trackers are blocked for every device on your network.')];
+	if (st.blocking != 'disabled') return ['ph-warn', 'none', _('Pi-hole is starting'),
+		_('This takes a few seconds.')];
+	if (!pauseEnds) return ['ph-warn', 'on', _('Blocking is off'),
+		_('Nothing is blocked until you turn it back on.')];
+	const remaining = (pauseEnds - Date.now()) / 1000;
+	return ['ph-warn', 'on', remaining > 0 ? _('Blocking is paused: back on in %s').format(fmtDuration(remaining))
+		: _('Blocking is turning back on…'), _('Nothing is blocked until then.')];
+}
+
+function table(headers, rows) {
+	return E('table', { 'class': 'table' }, [ E('tr', { 'class': 'tr table-titles' },
+		headers.map(entry => entry ? E('th', { 'class': entry[1] ? 'th right' : 'th' }, entry[0]) : '')),
+		...rows ]);
 }
 
 return view.extend({
@@ -202,48 +201,7 @@ return view.extend({
 
 	// What Pi-hole is doing, in words, and the one control that fits
 	updateBanner() {
-		const st = this.st;
-		let cls, title, text, control;
-		const remaining = this.pauseEnds ? (this.pauseEnds - Date.now()) / 1000 : 0;
-
-		if (!st.enabled) {
-			cls = 'ph-off'; control = 'power';
-			title = _('Pi-hole is off');
-			text = _('The router answers DNS itself, so nothing is blocked.');
-		}
-		else if (st.failsafe_active) {
-			cls = 'ph-bad'; control = 'recover';
-			title = _('Pi-hole is not answering');
-			text = _('The router answers DNS for now (nothing is blocked) and hands it back as soon as Pi-hole recovers.');
-		}
-		else if (!st.running) {
-			cls = 'ph-bad'; control = 'recover';
-			title = _('Pi-hole is not running');
-			text = _('Restart it, or check the system log (Status → System Log) for "pihole".');
-		}
-		else if (st.blocking == 'enabled') {
-			cls = 'ph-ok'; control = 'pause';
-			title = _('Blocking is on');
-			text = _('Ads and trackers are blocked for every device on your network.');
-		}
-		else if (st.blocking == 'disabled' && this.pauseEnds) {
-			cls = 'ph-warn'; control = 'on';
-			title = remaining > 0
-				? _('Blocking is paused: back on in %s').format(fmtDuration(remaining))
-				: _('Blocking is turning back on…');
-			text = _('Nothing is blocked until then.');
-		}
-		else if (st.blocking == 'disabled') {
-			cls = 'ph-warn'; control = 'on';
-			title = _('Blocking is off');
-			text = _('Nothing is blocked until you turn it back on.');
-		}
-		else {
-			cls = 'ph-warn'; control = 'none';
-			title = _('Pi-hole is starting');
-			text = _('This takes a few seconds.');
-		}
-
+		const [cls, control, title, text] = bannerStatus(this.st, this.pauseEnds);
 		this.banner.className = 'ph-banner ' + cls;
 		this.bannerTitle.textContent = title;
 		this.bannerText.textContent = text;
@@ -252,7 +210,7 @@ return view.extend({
 		show(this.powerOnButton, control == 'power');
 		show(this.recoverButton, control == 'recover');
 
-		const note = usbNotice(st);
+		const note = usbNotice(this.st);
 		show(this.usbNote, !!note);
 		if (note) {
 			this.usbNote.className = 'ph-banner ' + note.cls;
@@ -359,12 +317,14 @@ return view.extend({
 
 		const n = slots.length, w = 4, height = 100, svgNS = 'http://www.w3.org/2000/svg';
 		const start = h => h.timestamp - (h.timestamp % SLOT);
-		const clock = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		const time = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit' });
+		const clock = ts => time.format(ts * 1000);
 		const span = h => '%s–%s'.format(clock(start(h)), clock(start(h) + SLOT));
 		const share = h => h.total ? 100 * h.blocked / h.total : 0;
 
 		// A round top for the scale (1, 2 or 5 × 10^k), so grid lines read well
-		const peakTotal = Math.max.apply(null, slots.map(h => h.total));
+		const peak = slots.reduce((p, h) => h.total > p.total ? h : p, slots[0]);
+		const peakTotal = peak.total;
 		const step = Math.pow(10, Math.floor(Math.log10(Math.max(1, peakTotal))));
 		const top = [ 1, 2, 5, 10 ].map(m => m * step).find(v => v >= peakTotal) || peakTotal;
 
@@ -372,7 +332,8 @@ return view.extend({
 		const busy = slots.filter(h => h.total > 0).map(h => h.total).sort((a, b) => a - b);
 		const usual = busy[Math.floor(busy.length / 2)] || 0;
 		const sum = (k) => slots.reduce((t, h) => t + (h[k] || 0), 0);
-		const usualShare = sum('total') ? 100 * sum('blocked') / sum('total') : 0;
+		const total = sum('total');
+		const usualShare = total ? 100 * sum('blocked') / total : 0;
 		const flags = [];
 		slots.forEach((h, i) => {
 			const why = [];
@@ -402,8 +363,11 @@ return view.extend({
 			x1: 0, x2: n * w, y1: height * (1 - f), y2: height * (1 - f),
 			stroke: 'currentColor', 'stroke-opacity': f ? 0.15 : 0.4, 'vector-effect': 'non-scaling-stroke'
 		}));
-		const flagged = {};
-		flags.forEach(f => { flagged[f.i] = true; });
+		const flagged = new Set(flags.map(f => f.i));
+		const bars = [ ['#2e9d4b', []], ['#d0342c', []], ['#d9a000', []] ];
+		const box = (layer, x, y, width, h) => {
+			if (h > 0) bars[layer][1].push(`M${x} ${y}h${width}v${h}h${-width}z`);
+		};
 		slots.forEach((h, i) => {
 			const tip = [
 				span(h),
@@ -415,11 +379,12 @@ return view.extend({
 			const hAll = height * h.total / top, hBlocked = height * h.blocked / top;
 			// An invisible full-height strip makes even an empty slot easy to point at
 			add('rect', { x: i * w, y: 0, width: w, height: height, fill: 'transparent' }, tip);
-			add('rect', { x: i * w, y: height - hAll, width: w - 1, height: hAll - hBlocked, fill: '#2e9d4b', 'pointer-events': 'none' });
-			add('rect', { x: i * w, y: height - hBlocked, width: w - 1, height: hBlocked, fill: '#d0342c', 'pointer-events': 'none' });
-			if (flagged[i])
-				add('rect', { x: i * w - 1, y: 0, width: w + 1, height: 4, fill: '#d9a000', 'pointer-events': 'none' });
+			box(0, i * w, height - hAll, w - 1, hAll - hBlocked);
+			box(1, i * w, height - hBlocked, w - 1, hBlocked);
+			if (flagged.has(i)) box(2, i * w - 1, 0, w + 1, 4);
 		});
+		for (const [fill, boxes] of bars)
+			if (boxes.length) add('path', { d: boxes.join(''), fill, 'pointer-events': 'none' });
 
 		// Hour marks every 3 hours, placed where those times fall, and "now"
 		const marks = [];
@@ -431,7 +396,6 @@ return view.extend({
 		});
 		marks.push(E('span', { 'style': 'position:absolute; right:0' }, _('now')));
 
-		const peak = slots.reduce((p, h) => h.total > p.total ? h : p, slots[0]);
 		flags.sort((a, b) => b.score - a.score);
 		const shown = flags.slice(0, 5).sort((a, b) => a.i - b.i);
 
@@ -496,15 +460,8 @@ return view.extend({
 			]);
 		});
 		return E([], [
-			E('table', { 'class': 'table' }, [
-				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th' }, _('Device')),
-					E('th', { 'class': 'th right' }, _('Queries')),
-					E('th', { 'class': 'th right' }, _('Blocked')),
-					E('th', { 'class': 'th right' }, _('Share blocked')),
-					withGroups ? E('th', { 'class': 'th' }, _('Group')) : ''
-				])
-			].concat(rows)),
+			table([ [ _('Device') ], [ _('Queries'), true ], [ _('Blocked'), true ],
+				[ _('Share blocked'), true ], withGroups && [ _('Group') ] ], rows),
 			E('p', { 'class': 'ph-muted' }, _('A device with a high share blocked (often a smart TV or an app) is sending a lot of ads or tracking.'))
 		]);
 	},
@@ -551,13 +508,8 @@ return view.extend({
 				? _('Low: most lookups go to the internet. Normal right after a restart, or when devices visit many different sites.')
 				: _('Answered instantly, without an internet lookup. Higher is faster.')),
 			bar(_('Asked on the internet'), st.forwarded, '#2e9d4b'),
-			servers.length ? E('table', { 'class': 'table' }, [
-				E('tr', { 'class': 'tr table-titles' }, [
-					E('th', { 'class': 'th' }, _('Internet DNS server')),
-					E('th', { 'class': 'th right' }, _('Queries')),
-					E('th', { 'class': 'th right' }, _('Average answer time'))
-				])
-			].concat(servers)) : '',
+			servers.length ? table([ [ _('Internet DNS server') ], [ _('Queries'), true ],
+				[ _('Average answer time'), true ] ], servers) : '',
 			servers.length ? E('p', { 'class': 'ph-muted' }, slow
 				? _('A slow server makes websites start loading late. If it stays slow, check the internet connection, or turn "Encrypt DNS to the internet" off and on again in Settings.')
 				: _('Rated: under 50 ms fast, up to 150 ms normal, more than 150 ms slow.')) : ''
@@ -763,37 +715,14 @@ return view.extend({
 		});
 	},
 
-	// Progress of the blocklist update in a dialog, until it finishes
 	showGravity() {
-		const log = E('pre', { 'class': 'ph-log' }, _('Starting…'));
-		const state = E('p', { 'class': 'spinning' }, _('Updating the blocklists. This takes a minute or two; it keeps running if you close this.'));
-		let open = true;
-		const close = () => { open = false; ui.hideModal(); this.refreshStatus(); this.refreshInsights(); };
-
-		ui.showModal(_('Updating blocklists'), [
-			state, log,
-			E('div', { 'class': 'right' }, button(_('Close'), 'cbi-button-neutral', close))
-		]);
-
-		const step = () => {
-			if (!open) return;
-			callStatus().then(st => {
-				const lines = st.gravity_log || [];
-				if (lines.length) {
-					log.textContent = lines.join('\n');
-					log.scrollTop = log.scrollHeight;
-				}
-				if (st.gravity_running)
-					return window.setTimeout(step, 2000);
-				state.classList.remove('spinning');
-				if (lines.some(l => /\bDone\.?$/.test(l)))
-					state.textContent = _('Done: %s domains on the blocklists.').format(fmtNumber(st.domains));
-				else
-					state.textContent = _('The update did not finish. The log above shows where it stopped.');
-				this.refresh(st);
-			}).catch(() => window.setTimeout(step, 4000));
-		};
-		window.setTimeout(step, 1000);
+		widgets.progress(callStatus, {
+			delay: 1000,
+			message: _('Updating the blocklists. This takes a minute or two; it keeps running if you close this.'),
+			done: st => _('Done: %s domains on the blocklists.').format(fmtNumber(st.domains)),
+			close: () => { this.refreshStatus(); this.refreshInsights(); },
+			finish: st => this.refresh(st)
+		});
 	},
 
 	render([ status, insights, groups ]) {

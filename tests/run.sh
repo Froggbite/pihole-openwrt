@@ -9,6 +9,7 @@ mkdir -p /var/lock /var/run /tmp
 export PIHOLE_API_LIB="$dir/../net/pihole/files/api-lib.sh"
 export PIHOLE_USB_LIB="$dir/../net/pihole/files/usb-lib.sh"
 export PIHOLE_HW_LIB="$dir/../net/pihole/files/hw-lib.sh"
+export PIHOLE_GRAVITY_JOB="$dir/../net/pihole/files/gravity-job"
 status=0
 for t in "$dir"/*.test.sh; do
 	echo "== ${t##*/}"

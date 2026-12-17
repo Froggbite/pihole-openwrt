@@ -1,10 +1,20 @@
 diff --git a/gravity.sh b/gravity.sh
 --- a/gravity.sh
 +++ b/gravity.sh
-@@ -1200,6 +1200,14 @@
+@@ -1200,6 +1200,24 @@
    esac
  done
  
++# OpenWrt: one update at a time, whoever starts it (command line, dashboard,
++# LuCI, weekly job): two would not fit in memory, and both write the database
++mkdir -p /tmp/pihole
++[[ -e /tmp/pihole/gravity.lock ]] || (umask 022; : >> /tmp/pihole/gravity.lock)
++exec 7</tmp/pihole/gravity.lock || exit 1
++if ! flock -xn 7; then
++  echo -e "  ${INFO} Waiting for another blocklist update to finish"
++  flock -x 7 || exit 1
++fi
++
 +# OpenWrt: while Pi-hole runs from the flash copy of the blocklists (its USB
 +# drive is missing or read-only), updates are paused so they cannot fill the
 +# flash. The service writes the reason to this file and removes it again.

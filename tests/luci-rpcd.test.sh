@@ -27,6 +27,18 @@ cat > "$FAKE/bin/curl" <<'EOF'
 #!/bin/sh
 FAKE=/tmp/fakeapi
 echo "$*" >> $FAKE/argv.log
+# Several "-o FILE URL" in one command: answer each, one status per line
+if [ "$(for a; do echo "$a"; done | grep -cx -- -o)" -gt 1 ]; then
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			-H) hdr=$2; shift ;;
+			-o) "$0" -H "$hdr" -o "$2" "$3"; echo; shift 2 ;;
+			-w|-m) shift ;;
+		esac
+		shift
+	done
+	exit 0
+fi
 out=/dev/stdout; method=GET; hdr=; data=; url=
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -175,7 +187,9 @@ echo '{"enable":false,"seconds":"1;reboot"}' | call blocking >/dev/null
 timer_null "bad seconds: no timer"
 
 # --- insights for the Today panel ----------------------------------------------
+: > $FAKE/argv.log
 out="$(call insights)"
+expect "insights: four parts in one request" "$(grep -c -- '-X GET .*/stats/' $FAKE/argv.log)" 0
 expect "insights: history"          "$(jf "$out" '@.history[0].blocked')" 5
 expect "insights: recent"           "$(jf "$out" '@.recent[1]')" tracker.example
 expect "insights: clients"          "$(jf "$out" '@.clients[0].count')" 7

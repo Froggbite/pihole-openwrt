@@ -276,7 +276,7 @@ rm -f /etc/pihole/gravity.db.keep
 cat > "$F/bin/ftl" <<'EOS'
 #!/bin/sh
 [ "$1" = sqlite3 ] || exit 0
-case "$3" in SELECT*) echo 1 ;; UPDATE*) echo "$2" >> /tmp/usbtest/changed ;; esac
+case "$3" in *"UPDATE adlist"*) echo "$2" >> /tmp/usbtest/changed; echo 1 ;; esac
 EOS
 chmod +x "$F/bin/ftl"
 mkdir -p /usr/libexec/pihole; cp "$REPO/net/pihole/files/apply-settings" /usr/libexec/pihole/

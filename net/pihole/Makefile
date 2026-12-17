@@ -8,7 +8,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=pihole
 PKG_VERSION:=6.6
-PKG_RELEASE:=18
+PKG_RELEASE:=19
 
 PKG_SOURCE:=pi-hole-$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://codeload.github.com/pi-hole/pi-hole/tar.gz/v$(PKG_VERSION)?
@@ -84,6 +84,7 @@ define Package/pihole/install
 	$(INSTALL_BIN) ./files/detect $(1)/usr/libexec/pihole/
 	$(INSTALL_DATA) ./files/api-lib.sh $(1)/usr/libexec/pihole/
 	$(INSTALL_BIN) ./files/groups $(1)/usr/libexec/pihole/
+	$(INSTALL_BIN) ./files/gravity-job $(1)/usr/libexec/pihole/
 
 	$(INSTALL_DIR) $(1)/usr/share/pihole
 	echo "v$(PKG_VERSION)" > $(1)/usr/share/pihole/core.version
@@ -129,10 +130,12 @@ for new in /etc/init.d/pihole.apk-new /etc/init.d/pihole-failsafe.apk-new \
 	echo "Replaced $$cur, which had been edited on this router (your copy: $$cur.local-edit)"
 done
 
-# Weekly blocklist update (busybox crond: Sunday 01:59)
+# Weekly blocklist update (busybox crond: Sunday 01:59). Up to 6.6-r18 it
+# ran pihole itself; a time changed on this router is kept
 touch /etc/crontabs/root
+sed -i 's|/usr/bin/pihole updateGravity .*# pihole-gravity$$|/usr/libexec/pihole/gravity-job queue >/dev/null 2>\&1 # pihole-gravity|' /etc/crontabs/root
 grep -q '# pihole-gravity' /etc/crontabs/root ||
-	echo '59 1 * * 0 /usr/bin/pihole updateGravity >/var/log/pihole/pihole_updateGravity.log 2>&1 # pihole-gravity' \
+	echo '59 1 * * 0 /usr/libexec/pihole/gravity-job queue >/dev/null 2>&1 # pihole-gravity' \
 		>> /etc/crontabs/root
 # The DNS failsafe ran from cron before 6.6-r6; it is a service now
 # (/etc/init.d/pihole-failsafe), because cron logs every run

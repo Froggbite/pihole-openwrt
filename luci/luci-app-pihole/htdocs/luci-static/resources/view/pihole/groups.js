@@ -2,12 +2,15 @@
 'require view';
 'require rpc';
 'require ui';
+'require view.pihole.widgets as widgets';
 'require dom';
 
 // SPDX-License-Identifier: EUPL-1.2
 // Services → Pi-hole → Groups: devices (or whole networks) in a group get
 // their own blocking. Saved to /etc/config/pihole ("config group") and
 // applied to Pi-hole by /usr/libexec/pihole/groups through the rpcd backend.
+
+const { button, fmtNumber } = widgets;
 
 const callInfo = rpc.declare({ object: 'luci.pihole', method: 'groups_info' });
 const callSave = rpc.declare({ object: 'luci.pihole', method: 'groups_save', params: [ 'groups' ] });
@@ -106,14 +109,6 @@ function validateGroups(groups) {
 	return null;
 }
 
-function fmtNumber(n) {
-	return Number(n || 0).toLocaleString();
-}
-
-function button(label, cls, handler) {
-	return E('button', { 'class': 'cbi-button ' + cls, 'click': handler }, label);
-}
-
 function checkbox(checked, onchange, disabled) {
 	const c = E('input', { 'type': 'checkbox', 'change': ev => onchange(ev.target.checked) });
 	c.checked = !!checked;
@@ -144,10 +139,8 @@ return view.extend({
 
 	// Which group (name) holds a device or network, other than this one
 	takenBy(group, key) {
-		for (const g of this.groups)
-			if (g !== group && (key[0] == '@' ? g.network.indexOf(key.slice(1)) >= 0 : g.device.indexOf(key) >= 0))
-				return g.name;
-		return null;
+		const owner = (this.owners.get(key) || []).find(g => g !== group);
+		return owner ? owner.name : null;
 	},
 
 	toggle(list, value, on) {
@@ -158,35 +151,28 @@ return view.extend({
 
 	renderMembers(g) {
 		const rows = [];
-		const known = {};
-		for (const d of this.devices) {
-			known[d.mac] = true;
-			const taken = this.takenBy(g, d.mac);
+		const member = (key, list, value, checked, label, detail, hint) => {
+			const taken = this.takenBy(g, key);
 			rows.push(E('tr', { 'class': taken ? 'ph-taken' : '' }, [
-				E('td', checkbox(g.device.indexOf(d.mac) >= 0, on => { this.toggle(g.device, d.mac, on); this.redraw(); }, !!taken)),
-				E('td', d.name || _('(no name)')),
-				E('td', { 'class': 'ph-muted' }, [ d.ip || '', ' ', d.mac ]),
-				E('td', { 'class': 'ph-muted' }, taken ? _('in %s').format(taken) : '')
+				E('td', checkbox(checked, on => { this.toggle(list, value, on); this.redraw(); }, !!taken)),
+				E('td', label), E('td', { 'class': 'ph-muted' }, detail),
+				E('td', { 'class': 'ph-muted' }, taken ? _('in %s').format(taken) : hint)
 			]));
-		}
+		};
+		const devices = new Set(g.device), networks = new Set(g.network);
+		for (const d of this.devices)
+			member(d.mac, g.device, d.mac, devices.has(d.mac), d.name || _('(no name)'), [ d.ip || '', ' ', d.mac ], '');
 		// Members that are offline and not in any lease
-		for (const m of g.device.filter(m => !known[m]))
+		for (const m of g.device.filter(m => !this.knownDevices.has(m)))
 			rows.push(E('tr', [
 				E('td', checkbox(true, on => { this.toggle(g.device, m, on); this.redraw(); })),
 				E('td', _('(not connected now)')),
 				E('td', { 'class': 'ph-muted' }, m),
 				E('td')
 			]));
-		for (const n of this.networks) {
-			const taken = this.takenBy(g, '@' + n.id);
-			rows.push(E('tr', { 'class': taken ? 'ph-taken' : '' }, [
-				E('td', checkbox(g.network.indexOf(n.id) >= 0, on => { this.toggle(g.network, n.id, on); this.redraw(); }, !!taken)),
-				E('td', _('Whole network: %s').format(n.id)),
-				E('td', { 'class': 'ph-muted' }, n.device),
-				E('td', { 'class': 'ph-muted' }, taken ? _('in %s').format(taken)
-					: (n.main ? _('all devices on your main network') : ''))
-			]));
-		}
+		for (const n of this.networks)
+			member('@' + n.id, g.network, n.id, networks.has(n.id), _('Whole network: %s').format(n.id), n.device,
+				n.main ? _('all devices on your main network') : '');
 
 		const mac = E('input', { 'class': 'cbi-input-text', 'type': 'text', 'placeholder': 'AA:BB:CC:DD:EE:FF', 'style': 'width:14em' });
 		const addMac = () => {
@@ -258,6 +244,14 @@ return view.extend({
 	},
 
 	redraw() {
+		this.knownDevices = new Set(this.devices.map(d => d.mac));
+		this.owners = new Map();
+		for (const g of this.groups) {
+			for (const key of [ ...g.device, ...g.network.map(n => '@' + n) ]) {
+				if (!this.owners.has(key)) this.owners.set(key, []);
+				this.owners.get(key).push(g);
+			}
+		}
 		dom.content(this.listNode, this.groups.length
 			? this.groups.map(g => this.renderGroup(g))
 			: E('p', { 'class': 'ph-muted' }, _('No groups yet. Every device gets the normal blocking.')));
@@ -291,32 +285,12 @@ return view.extend({
 		});
 	},
 
-	// The blocklist update started for new lists, until it finishes
 	showGravity() {
-		const log = E('pre', { 'class': 'ph-log' }, _('Starting…'));
-		const state = E('p', { 'class': 'spinning' }, _('Downloading the new blocklists. This takes a minute or two; it keeps running if you close this.'));
-		let open = true;
-		ui.showModal(_('Updating blocklists'), [
-			state, log,
-			E('div', { 'class': 'right' }, button(_('Close'), 'cbi-button-neutral', () => { open = false; ui.hideModal(); }))
-		]);
-		const step = () => {
-			if (!open) return;
-			callStatus().then(st => {
-				const lines = st.gravity_log || [];
-				if (lines.length) {
-					log.textContent = lines.join('\n');
-					log.scrollTop = log.scrollHeight;
-				}
-				if (st.gravity_running)
-					return window.setTimeout(step, 2000);
-				state.classList.remove('spinning');
-				state.textContent = lines.some(l => /\bDone\.?$/.test(l))
-					? _('Done: the groups\' blocklists are active.')
-					: _('The update did not finish. The log above shows where it stopped.');
-			}).catch(() => window.setTimeout(step, 4000));
-		};
-		window.setTimeout(step, 1500);
+		widgets.progress(callStatus, {
+			delay: 1500,
+			message: _('Downloading the new blocklists. This takes a minute or two; it keeps running if you close this.'),
+			done: () => _('Done: the groups\' blocklists are active.')
+		});
 	},
 
 	render(info) {

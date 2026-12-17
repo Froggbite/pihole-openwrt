@@ -218,7 +218,7 @@ Without LuCI: `/usr/libexec/pihole/usb list | status | format sdX | use sdX | re
 
 ### Install or remove by hand
 
-**Install:** add the repository and key yourself (see `add_repository` in `install.sh`), or download your CPU family's archive from the [latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest), unpack it and run `apk add --allow-untrusted ./*.apk` (unsigned this way, and without updates through `apk upgrade`). The first blocklist download starts about 20 seconds after Pi-hole comes up. Its log is `/var/log/pihole/pihole_updateGravity.log`.
+**Install:** add the repository and key yourself (see `add_repository` in `install.sh`), or download your CPU family's archive from the [latest release](https://github.com/Froggbite/pihole-openwrt/releases/latest), unpack it and run `apk add --allow-untrusted ./*.apk` (unsigned this way, and without updates through `apk upgrade`). The first blocklist download starts once Pi-hole answers DNS. Its log is `/var/log/pihole/pihole_updateGravity.log`.
 
 **Remove:**
 

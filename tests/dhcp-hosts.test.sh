@@ -29,6 +29,10 @@ done
 for pid in $pids; do wait "$pid"; done
 [ "$(awk '{print $1}' "$hosts" | sort -u | wc -l)" -eq 64 ]
 [ "$(wc -l < "$hosts")" -eq 64 ]
+inode="$(ls -i "$hosts" | awk '{print $1}')"
+sh "$tool" update 192.168.2.2 client-2
+[ "$(ls -i "$hosts" | awk '{print $1}')" = "$inode" ]
+echo '  PASS unchanged lease leaves the DNS hosts file in place'
 sh "$tool" remove 192.168.2.1
 [ "$(wc -l < "$hosts")" -eq 63 ]
 ! grep -q '^192\.168\.2\.1 ' "$hosts"

@@ -1,0 +1,147 @@
+#!/bin/sh
+# Starts blocklist updates, one at a time. Every way to start one ends in
+# gravity.sh, which holds $RAM/gravity.lock while it works; this script adds
+# a queue in front of it, so requests wait for each other and for DNS.
+# SPDX-License-Identifier: EUPL-1.2
+#
+#   gravity-job start          update now; refused while one runs (LuCI)
+#   gravity-job queue          update once DNS answers (weekly)
+#   gravity-job missing DB     the same, unless DB has been built by then
+#   gravity-job doh 0|1 DB     switch the list of encrypted DNS servers off
+#                              or on in DB, and update if that changed it
+#   gravity-job resume         continue requests a restart interrupted
+#   gravity-job running        exit 0 while an update runs or waits
+
+RAM=${PIHOLE_RAM:-/tmp/pihole}
+STATE=${PIHOLE_GRAVITY_STATE:-/var/run/pihole-gravity}
+LOG=${PIHOLE_GRAVITY_LOG:-/var/log/pihole/pihole_updateGravity.log}
+FTL=${PIHOLE_FTL:-/usr/bin/pihole-FTL}
+PIHOLE=${PIHOLE_CLI:-/usr/bin/pihole}
+DOH_LIST=https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/doh.txt
+
+UPDATE_LOCK="$RAM/gravity.lock"
+QUEUE_LOCK="$STATE/lock"
+# Requests, kept in RAM until they are done
+PENDING="$STATE/pending"	# update
+MISSING="$STATE/missing"	# update if the database named here is missing
+DOH="$STATE/doh"		# two lines: 0 or 1, and the database
+
+# Held by another process? Shared, so two checks never block each other
+locked() (
+	[ -f "$1" ] || return 1
+	exec 7<"$1"
+	! flock -sn 7
+)
+
+# The queue lock, as file 8. Again after a second: "locked" may hold it for
+# a moment
+take_queue() { flock -xn 8 || { sleep 1; flock -xn 8; }; }
+
+paused() { [ -s "$RAM/gravity-paused" ]; }
+
+update() { mkdir -p "${LOG%/*}" && "$PIHOLE" -g > "$LOG" 2>&1; }
+
+# FTL answers for itself before it reaches the internet; gravity.sh waits
+# for that. 5354: FTL's port while dnsmasq stands in (see dns-failsafe)
+wait_for_ftl() {
+	local port=53 n=0
+	[ "$(uci -q get pihole.main.failsafe_active)" != 1 ] || port=5354
+	until nslookup -port="$port" -timeout=1 -retry=1 pi.hole 127.0.0.1 >/dev/null 2>&1; do
+		n=$((n + 1)); [ "$n" -lt 60 ] || return 1
+		sleep 2
+	done
+}
+
+# change_doh 0|1 DB FLOCK-OPTION: exit 0 changed, 1 already so, 2 not now
+change_doh() (
+	local changes
+	[ -s "$2" ] || return 1
+	[ -e "$UPDATE_LOCK" ] || (umask 022; : >> "$UPDATE_LOCK") || return 2
+	# An update works on a copy and would lose the change
+	exec 7<"$UPDATE_LOCK"
+	flock "$3" 7 || return 2
+	changes="$("$FTL" sqlite3 "$2" "BEGIN IMMEDIATE;
+		UPDATE adlist SET enabled = $1 WHERE address = '$DOH_LIST' AND type = 0 AND enabled != $1;
+		INSERT INTO adlist (address, enabled, comment)
+			SELECT '$DOH_LIST', 1, 'Encrypted DNS servers (pihole option force_dns)'
+			WHERE $1 = 1 AND NOT EXISTS (SELECT 1 FROM adlist WHERE address = '$DOH_LIST' AND type = 0);
+		COMMIT; SELECT total_changes();" 2>/dev/null)" || return 2
+	[ "${changes:-0}" -gt 0 ]
+)
+
+# Works through the requests, one process at a time. What cannot be done now
+# stays for the next "resume", when Pi-hole starts again
+drain() {
+	local due want db
+	flock -x 8 || return 1
+	while [ -f "$PENDING" ] || [ -f "$MISSING" ] || [ -f "$DOH" ]; do
+		if paused || ! wait_for_ftl; then
+			logger -t pihole "Blocklist update postponed: updates are paused, or Pi-hole does not answer DNS"
+			return 1
+		fi
+		due=0
+		if [ -f "$DOH" ]; then
+			# Moved first: a newer request replaces $DOH, not this one
+			mv "$DOH" "$DOH.now"
+			{ read -r want; read -r db; } < "$DOH.now"
+			change_doh "$want" "$db" -x
+			case $? in
+				0) due=1 ;;
+				2) [ -f "$DOH" ] || mv "$DOH.now" "$DOH"; return 1 ;;
+			esac
+		fi
+		if [ -f "$MISSING" ]; then
+			read -r db < "$MISSING"; rm -f "$MISSING"
+			[ -s "$db" ] || due=1
+		fi
+		if [ -f "$PENDING" ]; then rm -f "$PENDING"; due=1; fi
+		[ "$due" = 0 ] || update
+	done
+}
+
+# Files 1000 (the service's lock, see pihole.init) and the output of the
+# caller are closed: both would wait for the update otherwise
+in_background() { ( "$@" ) 1000>&- </dev/null >/dev/null 2>&1 & }
+
+# Written in one go, so drain never reads half a request
+request() { printf '%s\n' "$2" ${3:+"$3"} > "$1.$$" && mv -f "$1.$$" "$1"; }
+
+[ "$1" != running ] || { locked "$QUEUE_LOCK" || locked "$UPDATE_LOCK"; exit; }
+
+mkdir -p "$RAM" "$STATE" || exit 1
+exec 8>>"$QUEUE_LOCK"
+case "$1" in
+	start)
+		if paused; then
+			echo "Blocklist updates are paused: $(cat "$RAM/gravity-paused")"
+			exit 1
+		elif ! take_queue || locked "$UPDATE_LOCK"; then
+			echo "A blocklist update is already running"
+			exit 1
+		fi
+		in_background update
+		exit 0
+		;;
+	queue) : > "$PENDING" ;;
+	missing) [ -n "$2" ] && request "$MISSING" "$2" || exit 1 ;;
+	doh)
+		case "$2" in 0|1) ;; *) exit 1 ;; esac
+		[ -s "$3" ] || exit 0
+		# Normally done right here, before FTL opens the database
+		rc=2
+		if take_queue; then
+			rm -f "$DOH"
+			change_doh "$2" "$3" -xn; rc=$?
+			flock -u 8
+		fi
+		case $rc in
+			0) paused || : > "$PENDING" ;;
+			1) exit 0 ;;
+			*) request "$DOH" "$2" "$3" ;;
+		esac
+		;;
+	resume) [ -f "$PENDING" ] || [ -f "$MISSING" ] || [ -f "$DOH" ] || exit 0 ;;
+	*) sed -n 's/^#   //p' "$0" >&2; exit 1 ;;
+esac || exit 1
+paused || in_background drain
+exit 0

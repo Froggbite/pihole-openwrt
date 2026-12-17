@@ -20,16 +20,24 @@
 LEASES="${PIHOLE_LEASES:-/tmp/dhcp.leases}"
 PREFIX=openwrt-
 MARK='OpenWrt:'
-WORK="/tmp/pihole-groups.$$"
+WORK="$(mktemp -d /tmp/pihole-groups.XXXXXX)" || exit 1
 BODY="$WORK/body"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK"
 
 # Ready-made extra blocklists: name, URL, approximate domains
 PRESETS="adult https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn-only/hosts 77000
 gambling https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/gambling-only/hosts 7000
 social https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/social-only/hosts 4000
 pro https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt 234000"
+
+# OpenWrt's default jq has no regular-expression support.
+JSON_VALIDATION='
+	def chars($alphabet): ($alphabet | explode) as $codes | type == "string"
+		and all(explode[]; . as $code | $codes | index($code) != null);
+	def mac: if type == "string" then ascii_upcase | split(":")
+			| length == 6 and all(.[]; length == 2 and chars("0123456789ABCDEF"))
+		else false end;
+'
 
 say() { echo "$*"; }
 warn() { echo "Warning: $*"; logger -t pihole-groups "Warning: $*"; }
@@ -122,37 +130,52 @@ add_url() {
 	printf '%s\t%s\n' "$1" "$GID" >> "$WORK/lists"
 }
 
-# --- JSON bodies ----------------------------------------------------------------
-
-# groups_json ID... : {"groups":[...]} content as a jshn array named groups
-add_groups_array() {
-	local g
-	json_add_array groups
-	for g in "$@"; do json_add_int "" "$g"; done
-	json_close_array
-}
-
-# Pi-hole group id of "openwrt-<id>" (from $WORK/ids)
-gid_of() { awk -F'\t' -v n="$PREFIX$1" '$1 == n { print $2 }' "$WORK/ids"; }
-
-batch_delete() { # path json-array
-	[ "$2" = '[]' ] && return 0
-	api POST "$1:batchDelete" "$2" || warn "could not delete from $1 (HTTP $code)"
+lock_groups() {
+	local attempt=0
+	[ "$groups_locked" = 1 ] && return 0
+	mkdir -p /var/lock || die "could not create the device groups lock directory"
+	exec 9>/var/lock/pihole-groups.lock
+	until flock -n 9; do
+		attempt=$((attempt + 1)); [ "$attempt" -lt 10 ] || die "another device groups update is running"
+		sleep 1
+	done
+	groups_locked=1
 }
 
 # --- apply ----------------------------------------------------------------------
 
-# Parse the snapshot once and index the requested memberships by address.
-# The plan is tab-separated operation, label, and compact JSON body.
-plan_lists() {
-	jq -r --arg prefix "$PREFIX" --arg mark "$MARK" \
-		--rawfile ids "$WORK/ids" --rawfile requested "$WORK/lists" '
+# The plan is a TSV of operations, encoded paths and JSON bodies.
+plan_changes() {
+	jq -r --arg section "$1" --arg prefix "$PREFIX" --arg mark "$MARK" \
+		--rawfile ids "$WORK/ids" --rawfile groups "$WORK/groups" \
+		--rawfile clients "$WORK/clients" --rawfile requested "$WORK/lists" '
 		def rows: split("\n") | map(select(length > 0) | split("\t"));
-		def operation($do; $address; $body):
-			$do + "\t" + ($address | @uri) + "\t" + ($body | tojson);
-		($ids | rows | map(select(.[0] | startswith($prefix))
-			| {key: (.[0] | ltrimstr($prefix)), value: (.[1] | tonumber)}) | from_entries) as $gids
-		| ($gids | [.[] | {key: tostring, value: true}] | from_entries) as $owned
+		def operation($action; $address; $body):
+			$action + "\t" + ($address | @uri) + "\t" + ($body | tojson);
+		def index_by(f): map({key: f, value: .}) | from_entries;
+		def deletions: if length > 0 then operation("delete"; "batch"; .) else empty end;
+		($groups | rows | index_by(.[0])) as $configured
+		| ($ids | fromjson) as $gids
+		| if $section == "groups" then
+			(.groups | index_by(.name)) as $remote
+			| ($configured[] | ($prefix + .[0]) as $name
+				| {comment: ($mark + " " + .[2] + " (managed in LuCI; changes made here are undone)"), enabled: (.[1] == "1")} as $want
+				| select(($remote[$name] | {comment, enabled}) != $want)
+				| operation("update"; $name; $want)),
+			  ([.groups[] | select((.name | startswith($prefix)) and ($configured[.name | ltrimstr($prefix)] == null))
+				| {item: .name}] | deletions)
+		elif $section == "clients" then
+			(.clients | index_by(.client)) as $remote
+			| ($clients | rows | index_by(.[0])) as $desired
+			| ([.clients[] | select(((.comment // "") | startswith($mark)) and $desired[.client] == null)
+				| {item: .client}] | deletions),
+			  ($desired[] | .[0] as $client | $gids[.[1]] as $gid | select($gid != null)
+				| {comment: ($mark + " group " + $configured[.[1]][2]),
+				   groups: (if .[2] == "1" then [0, $gid] else [$gid] end)} as $want
+				| select(($remote[$client] | {comment, groups: (.groups // [] | sort)}) != $want)
+				| operation("update"; $client; $want))
+		else
+		 ($gids | [.[] | {key: tostring, value: true}] | from_entries) as $owned
 		| ($requested | rows | group_by(.[0]) | map({key: .[0][0],
 			value: ([.[] | $gids[.[1]] | select(. != null)] | unique)}) | from_entries) as $want
 		| [.lists[] | select(.type == "block")] as $lists
@@ -165,87 +188,51 @@ plan_lists() {
 			| (([$old[] | select($owned[tostring] != true)] + ($want[.address] // [])) | unique) as $groups
 			| select($groups != $old)
 			| operation("update"; .address; {type, comment: (.comment // ""), enabled: (.enabled != false), groups: $groups})),
-		  (if $removed | length > 0 then operation("delete"; "lists"; $removed) else empty end),
+		  ($removed | deletions),
 		  ($want | to_entries[] | select($seen[.key] != true and (.value | length > 0))
 			| operation("add"; .key; {type: "block", comment: ($mark + " added for device groups"), enabled: true, groups: .value}))
+		end
 	' "$BODY"
 }
 
-cmd_apply() {
-	local n i id enabled name gid client normal comment del op addr data new=0
+apply_plan() {
+	local section="$1" op addr data
+	plan_changes "$section" > "$WORK/plan" || die "could not plan $section changes"
+	changed=0
+	while IFS="$(printf '\t')" read -r op addr data; do
+		if [ "$op" = delete ]; then
+			api POST "/$section:batchDelete" "$data" || warn "could not delete from /$section (HTTP $code)"
+		elif api PUT "/$section/$addr" "$data"; then
+			[ "$op" != add ] || new=1
+		elif [ "$section" = groups ]; then
+			die "could not save group $addr (HTTP $code)"
+		else
+			warn "could not $op $section entry $addr (HTTP $code)"
+		fi
+		changed=1
+	done < "$WORK/plan"
+}
 
+cmd_apply() {
+	local n=0 new=0 changed section
 	if [ "$1" = --wait ]; then
-		n=0
 		until api GET /groups; do
-			n=$((n + 1)); [ $n -ge 30 ] && die "Pi-hole's API did not answer"
+			n=$((n + 1)); [ "$n" -lt 30 ] || die "Pi-hole's API did not answer"
 			sleep 2
 		done
-	else
-		api GET /groups || die "Pi-hole's API is not answering (is Pi-hole running?)"
 	fi
+	lock_groups
+	api GET /groups || die "Pi-hole's API is not answering (is Pi-hole running?)"
 	read_config
-
-	# 1. Groups: create or update ours, delete those whose section is gone
-	while IFS="$(printf '\t')" read -r id enabled name; do
-		json_init
-		json_add_string comment "$MARK $name (managed in LuCI; changes made here are undone)"
-		json_add_boolean enabled "$enabled"
-		api PUT "/groups/$PREFIX$id" "$(json_dump)" || die "could not save group $name (HTTP $code)"
-	done < "$WORK/groups"
-	api GET /groups || die "could not read the groups"
-	n="$(jget '@.groups[*].id' | grep -c .)"; i=0; : > "$WORK/ids"
-	while [ $i -lt "$n" ]; do
-		printf '%s\t%s\n' "$(jget "@.groups[$i].name")" "$(jget "@.groups[$i].id")" >> "$WORK/ids"
-		i=$((i + 1))
+	printf '{}\n' > "$WORK/ids"
+	apply_plan groups
+	[ "$changed" = 0 ] || api GET /groups || die "could not read the groups"
+	jq -c --arg prefix "$PREFIX" '.groups | map(select(.name | startswith($prefix))
+		| {key: (.name | ltrimstr($prefix)), value: .id}) | from_entries' "$BODY" > "$WORK/ids" || die "invalid groups snapshot"
+	for section in clients lists; do
+		api GET "/$section" || die "could not read $section"
+		apply_plan "$section"
 	done
-	del='['
-	for name in $(awk -F'\t' -v p="$PREFIX" 'index($1, p) == 1 { print $1 }' "$WORK/ids"); do
-		cut -f1 "$WORK/groups" | grep -qxF "${name#$PREFIX}" && continue
-		del="$del{\"item\":\"$name\"},"
-	done
-	batch_delete /groups "${del%,}]"
-	[ "$del" = '[' ] || { api GET /groups; n="$(jget '@.groups[*].id' | grep -c .)"; i=0; : > "$WORK/ids"
-		while [ $i -lt "$n" ]; do
-			printf '%s\t%s\n' "$(jget "@.groups[$i].name")" "$(jget "@.groups[$i].id")" >> "$WORK/ids"
-			i=$((i + 1))
-		done; }
-
-	# 2. Clients: ours to their group (plus Default when the normal lists
-	#    apply); ours that are no longer wanted are deleted
-	api GET /clients || die "could not read the clients"
-	n="$(jget '@.clients[*].id' | grep -c .)"; i=0; del='['
-	while [ $i -lt "$n" ]; do
-		client="$(jget "@.clients[$i].client")"; comment="$(jget "@.clients[$i].comment")"
-		case "$comment" in
-			"$MARK"*) cut -f1 "$WORK/clients" | grep -qxF "$client" || del="$del{\"item\":\"$client\"}," ;;
-		esac
-		i=$((i + 1))
-	done
-	batch_delete /clients "${del%,}]"
-	while IFS="$(printf '\t')" read -r client id normal; do
-		gid="$(gid_of "$id")"
-		[ -n "$gid" ] || continue
-		name="$(awk -F'\t' -v i="$id" '$1 == i { print $3 }' "$WORK/groups")"
-		json_init
-		json_add_string comment "$MARK group $name"
-		if [ "$normal" = 1 ]; then add_groups_array 0 "$gid"; else add_groups_array "$gid"; fi
-		api PUT "/clients/$(urlenc "$client")" "$(json_dump)" || warn "could not save $client (HTTP $code)"
-	done < "$WORK/clients"
-
-	# 3. Blocklists: each wanted list gets exactly the openwrt groups that
-	#    want it; other groups on lists you added yourself stay as they are
-	api GET /lists || die "could not read the blocklists"
-	plan_lists > "$WORK/list-plan" || die "could not plan blocklist changes"
-	while IFS="$(printf '\t')" read -r op addr data; do
-		case "$op" in
-			delete) batch_delete /lists "$data" ;;
-			*) if api PUT "/lists/$addr" "$data"; then
-				[ "$op" != add ] || new=1
-			else
-				warn "could not $op the list $addr (HTTP $code)"
-			fi ;;
-		esac
-	done < "$WORK/list-plan"
 
 	say "Device groups applied: $(grep -c . "$WORK/groups") groups, $(grep -c . "$WORK/clients") devices or networks."
 	if [ "$new" = 1 ]; then
@@ -261,80 +248,50 @@ cmd_apply() {
 # "device":[],"network":[]}]}, checks all of it, then replaces the group
 # sections. Nothing is written when anything is wrong.
 cmd_save() {
-	local input n i j id name v seen_ids="" members=""
-	read -r input
-	printf '%s' "$input" > "$WORK/in"
-	jsonfilter -i "$WORK/in" -e '@.groups' >/dev/null 2>&1 || die "No groups in the request"
-	n="$(jsonfilter -i "$WORK/in" -e '@.groups[*].id' | grep -c .)"
-	[ "$n" -le 32 ] || die "At most 32 groups"
-	: > "$WORK/uci"
-
-	i=0
-	while [ $i -lt "$n" ]; do
-		g="@.groups[$i]"
-		id="$(jsonfilter -i "$WORK/in" -e "$g.id")"
-		name="$(jsonfilter -i "$WORK/in" -e "$g.name")"
-		valid_id "$id" || die "Group $((i + 1)): the id must be 1-20 of a-z, 0-9 and _"
-		case " $seen_ids " in *" $id "*) die "Two groups have the id $id" ;; esac
-		seen_ids="$seen_ids $id"
-		valid_name "$name" || die "Group $((i + 1)): the name must be 1-40 letters, digits, spaces or . , ( ) + - _"
-		echo "set pihole.$id=group" >> "$WORK/uci"
-		echo "set pihole.$id.name='$name'" >> "$WORK/uci"
-		v="$(jsonfilter -i "$WORK/in" -e "$g.enabled")"
-		echo "set pihole.$id.enabled=$([ "$v" = false ] && echo 0 || echo 1)" >> "$WORK/uci"
-		v="$(jsonfilter -i "$WORK/in" -e "$g.normal_lists")"
-		echo "set pihole.$id.normal_lists=$([ "$v" = false ] && echo 0 || echo 1)" >> "$WORK/uci"
-
-		for v in $(jsonfilter -i "$WORK/in" -e "$g.extra[*]"); do
-			valid_extra "$v" || die "$name: unknown extra list '$v'"
-			echo "add_list pihole.$id.extra=$v" >> "$WORK/uci"
-		done
-		jsonfilter -i "$WORK/in" -e "$g.url[*]" > "$WORK/urls"
-		while IFS= read -r v; do
-			[ -n "$v" ] || continue
-			valid_url "$v" || die "$name: '$v' is not a usable blocklist URL (http or https, no spaces or quotes)"
-			echo "add_list pihole.$id.url='$v'" >> "$WORK/uci"
-		done < "$WORK/urls"
-		jsonfilter -i "$WORK/in" -e "$g.device[*]" > "$WORK/devs"
-		while IFS= read -r v; do
-			[ -n "$v" ] || continue
-			valid_mac "$v" || die "$name: '$v' is not a MAC address"
-			v="$(upper "$v")"
-			case " $members " in *" $v "*) die "$v is in more than one group; a device can only be in one" ;; esac
-			members="$members $v"
-			echo "add_list pihole.$id.device=$v" >> "$WORK/uci"
-		done < "$WORK/devs"
-		jsonfilter -i "$WORK/in" -e "$g.network[*]" > "$WORK/nets"
-		while IFS= read -r v; do
-			[ -n "$v" ] || continue
-			case "$v" in *[!a-z0-9_]*) die "$name: '$v' is not a network name" ;; esac
-			[ "$(uci -q get "network.$v")" = interface ] || die "$name: there is no network '$v'"
-			case " $members " in *" @$v "*) die "The network $v is in more than one group" ;; esac
-			members="$members @$v"
-			echo "add_list pihole.$id.network=$v" >> "$WORK/uci"
-		done < "$WORK/nets"
-		i=$((i + 1))
-	done
-
 	# Replace all group sections at once
+	local n v
+	lock_groups
+	jq -rs --arg networks "$(uci -q show network | sed -n 's/^network\.\([^.=]*\)=interface$/\1/p')" --arg presets "$PRESETS" "$JSON_VALIDATION"'
+		def validate(condition; $why): if condition then . else error($why) end;
+		def id_chars: chars("abcdefghijklmnopqrstuvwxyz0123456789_");
+		def url: chars("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~:/?#@!&*+,;=%-")
+			and ((startswith("https://") and length > 8) or (startswith("http://") and length > 7));
+		def items($field): (.[$field] // []) | if type == "array" then .[] | select(. != "") else error($field + " must be an array") end;
+		def unique_items($what): group_by(.)[] | select(length > 1) | error(.[0] + " " + $what);
+		def on: if . == false or . == "false" then 0 else 1 end;
+		if length == 1 and (.[0].groups | type) == "array" then .[0].groups else error("No groups in the request") end
+		| if length > 32 then error("At most 32 groups") else . end
+		| map(.id |= validate(id_chars and . != "main" and length > 0 and length <= 20; "Group id must be 1-20 of a-z, 0-9 and _")
+			| .name |= validate(chars("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.,()+-") and length > 0 and length <= 40;
+				"Group name must be 1-40 letters, digits, spaces or . , ( ) + - _")
+			| .extra = [items("extra") | . as $id | if any($presets | split("\n")[]; split(" ")[0] == $id) then . else error("Unknown extra list " + tostring) end]
+			| .url = [items("url") | validate(url; "Not a usable blocklist URL")
+				| if length <= 2048 then . else error("Blocklist URL is too long") end]
+			| .device = [items("device") | validate(mac; "Device is not a MAC address") | ascii_upcase]
+			| .network = [items("network") | validate(id_chars and length > 0; "Invalid network name") | . as $net
+				| if any($networks | split("\n")[]; . == $net) then . else error("there is no network " + $net) end])
+		| ([.[].id] | unique_items("is used by two groups")),
+		  ([.[].device[]] | unique_items("is in more than one group")),
+		  ([.[].network[]] | unique_items("is in more than one group")),
+		  length,
+		  (.[] | ("pihole." + .id) as $section
+			| "set \($section)=group", "set \($section).name=\u0027\(.name)\u0027",
+			  "set \($section).enabled=\(.enabled | on)", "set \($section).normal_lists=\(.normal_lists | on)",
+			  (["extra", "url", "device", "network"][] as $key | .[$key][] | "add_list \($section).\($key)=\u0027\(.)\u0027"))
+	' > "$WORK/uci" 2> "$WORK/validation" || die "$(sed 's/^jq: error (at [^)]*): //' "$WORK/validation")"
 	for v in $(uci -q show pihole | sed -n 's/^pihole\.\([^.=]*\)=group$/\1/p'); do
 		echo "delete pihole.$v" >> "$WORK/del"
 	done
-	cat "$WORK/del" "$WORK/uci" 2>/dev/null | uci batch >/dev/null || die "Could not save the groups"
-	uci commit pihole
+	read -r n < "$WORK/uci"
+	{ [ ! -f "$WORK/del" ] || cat "$WORK/del"; tail -n +2 "$WORK/uci"; } | uci batch >/dev/null || die "Could not save the groups"
+	uci commit pihole || die "Could not commit the groups"
 	say "Saved $n groups."
 	cmd_apply
 }
 
 # --- info ---------------------------------------------------------------------------
 
-# The group section a MAC or network belongs to
-group_of() {
-	uci -q show pihole | sed -n "s/^pihole\.\([^.]*\)\.$1=.*'$2'.*/\1/p" | head -n 1
-}
-
 add_str_list() { # name section option
-	local v
 	json_add_array "$1"
 	config_list_foreach "$2" "$3" add_str_item
 	json_close_array
@@ -358,12 +315,16 @@ info_group() {
 
 # Known devices: DHCP leases, then static leases not seen there
 known_devices() {
-	local s mac
 	awk '{ print toupper($2) "|" $3 "|" ($4 == "*" ? "" : $4) }' "$LEASES" 2>/dev/null
-	for s in $(uci -q show dhcp | sed -n 's/^dhcp\.\([^.=]*\)=host$/\1/p'); do
-		for mac in $(uci -q get "dhcp.$s.mac"); do
-			printf '%s|%s|%s\n' "$(upper "$mac")" "$(uci -q get "dhcp.$s.ip")" "$(uci -q get "dhcp.$s.name")"
-		done
+	config_load dhcp
+	config_foreach static_device host
+}
+
+static_device() {
+	local mac macs ip name
+	config_get macs "$1" mac; config_get ip "$1" ip; config_get name "$1" name
+	for mac in $macs; do
+		printf '%s|%s|%s\n' "$mac" "$ip" "$name"
 	done
 }
 
@@ -376,50 +337,36 @@ info_network() {
 	json_add_string id "$net"
 	json_add_string device "$dev"
 	json_add_boolean main "$([ "$net" = "$MAIN_NET" ] && echo 1 || echo 0)"
-	json_add_string group "$(group_of network "$net")"
 	json_close_object
 }
 
 cmd_info() {
-	local mac ip name seen=""
 	config_load pihole
 	json_init
 	json_add_array groups
 	config_foreach info_group group
 	json_close_array
 
-	json_add_array devices
 	known_devices > "$WORK/devices"
-	while IFS="|" read -r mac ip name; do
-		valid_mac "$mac" || continue
-		case " $seen " in *" $mac "*) continue ;; esac
-		seen="$seen $mac"
-		json_add_object
-		json_add_string mac "$mac"
-		json_add_string ip "$ip"
-		json_add_string name "$name"
-		json_add_string group "$(group_of device "$mac")"
-		json_close_object
-	done < "$WORK/devices"
-	json_close_array
-
 	json_add_array networks
 	MAIN_NET="$(. "${PIHOLE_HW_LIB:-/usr/libexec/pihole/hw-lib.sh}"; hw_main_network)"
 	config_load network
 	config_foreach info_network interface
 	json_close_array
 
-	json_add_array presets
-	echo "$PRESETS" > "$WORK/presets"
-	while read -r name ip mac; do
-		json_add_object
-		json_add_string id "$name"
-		json_add_string url "$ip"
-		json_add_int domains "$mac"
-		json_close_object
-	done < "$WORK/presets"
-	json_close_array
-	json_dump
+	json_dump | jq -c --rawfile leases "$WORK/devices" --arg presets "$PRESETS" "$JSON_VALIDATION"'
+		def members($field): [.groups | reverse[] | .id as $id | .[$field][] | {key: ., value: $id}] | from_entries;
+		(members("device") | with_entries(.key |= ascii_upcase)) as $devices
+		| members("network") as $networks
+		| .networks |= map(.group = ($networks[.id] // ""))
+		| .devices = (reduce ($leases | split("\n")[] | select(length > 0) | split("|")
+			| select(.[0] | mac) | .[0] |= ascii_upcase) as $lease
+			({seen: {}, items: []}; $lease[0] as $mac
+			| if .seen[$mac] then . else .seen[$mac] = true
+				| .items += [{mac: $mac, ip: $lease[1], name: ($lease[2:] | join("|")), group: ($devices[$mac] // "")}] end)
+			| .items)
+		| .presets = ($presets | split("\n") | map(split(" ") | {id: .[0], url: .[1], domains: (.[2] | tonumber)}))
+	'
 }
 
 case "$1" in

@@ -7,7 +7,7 @@
 # and are never put on a command line.
 #
 #   api METHOD PATH [JSON]   one request; reply body in $BODY, status in $code
-#   jget FILTER / jnum FILTER   read the reply with jsonfilter
+#   jget FILTER                 read the reply with jsonfilter
 
 . /usr/share/libubox/jshn.sh
 
@@ -21,19 +21,21 @@ opt() {
 	echo "${v:-$2}"
 }
 
-api_url() { echo "http://127.0.0.1:$(opt web_port 8080)/api$1"; }
+# The API's address in $API_BASE, looked up once
+api_base() { : "${API_BASE:=http://127.0.0.1:$(opt web_port 8080)/api}"; }
 
 # One request; the response body ends up in $BODY, the status in $code
 api_req() {
 	local method="$1" path="$2" data="$3"
+	api_base
 	[ -f "$SID_HDR" ] || (umask 077; : > "$SID_HDR")
 	if [ -n "$data" ]; then
 		code=$(echo "$data" | curl -s -m 3 -o "$BODY" -w '%{http_code}' \
 			-X "$method" -H "@$SID_HDR" -H 'Content-Type: application/json' \
-			--data @- "$(api_url "$path")")
+			--data @- "$API_BASE$path")
 	else
 		code=$(curl -s -m 3 -o "$BODY" -w '%{http_code}' \
-			-X "$method" -H "@$SID_HDR" "$(api_url "$path")")
+			-X "$method" -H "@$SID_HDR" "$API_BASE$path")
 	fi
 }
 
@@ -41,10 +43,11 @@ api_req() {
 login() {
 	local sid
 	[ -r "$CLI_PW" ] || return 1
+	api_base
 	# Built in a subshell, so a reply being assembled with jshn is kept
 	code=$( (json_init; json_add_string password "$(cat "$CLI_PW")"; json_dump) |
 		curl -s -m 3 -o "$BODY" -w '%{http_code}' -X POST \
-		-H 'Content-Type: application/json' --data @- "$(api_url /auth)")
+		-H 'Content-Type: application/json' --data @- "$API_BASE/auth")
 	sid="$(jsonfilter -i "$BODY" -e '@.session.sid' 2>/dev/null)"
 	(
 		umask 077
@@ -68,7 +71,8 @@ api() {
 
 jget() { jsonfilter -i "$BODY" -e "$1" 2>/dev/null; }
 
-# A whole number from the response, 0 if missing
+# A whole number from the reply, 0 if missing. Only for luci-app-pihole up to
+# r8, which still works when just the other packages are upgraded
 jnum() {
 	local v
 	v="$(jget "$1")"
@@ -77,16 +81,4 @@ jnum() {
 		''|*[!0-9]*) echo 0 ;;
 		*) echo "$v" ;;
 	esac
-}
-
-# Percent-encodes an item for a URL path (a MAC, ":ifname" or a blocklist URL).
-# Plain sed, because OpenWrt's BusyBox has no od or hexdump. Covers every
-# character the groups tool accepts; letters, digits and . _ ~ - stay as they are.
-urlenc() {
-	printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/!/%21/g' \
-		-e 's/"/%22/g' -e 's/#/%23/g' -e 's/\$/%24/g' -e 's/&/%26/g' \
-		-e "s/'/%27/g" -e 's/(/%28/g' -e 's/)/%29/g' -e 's/\*/%2A/g' \
-		-e 's/+/%2B/g' -e 's/,/%2C/g' -e 's|/|%2F|g' -e 's/:/%3A/g' \
-		-e 's/;/%3B/g' -e 's/=/%3D/g' -e 's/?/%3F/g' -e 's/@/%40/g' \
-		-e 's/\[/%5B/g' -e 's/\]/%5D/g'
 }
