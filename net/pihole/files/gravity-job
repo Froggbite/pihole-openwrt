@@ -89,6 +89,7 @@ drain() {
 				0) due=1 ;;
 				2) [ -f "$DOH" ] || mv "$DOH.now" "$DOH"; return 1 ;;
 			esac
+			rm -f "$DOH.now"
 		fi
 		if [ -f "$MISSING" ]; then
 			read -r db < "$MISSING"; rm -f "$MISSING"
