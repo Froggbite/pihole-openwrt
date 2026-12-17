@@ -1,0 +1,16 @@
+name: Remember a pass
+description: Record that a test passed for the files it uses, for .github/scripts/needed.sh
+inputs:
+  name:
+    description: The test's name and fingerprint
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "$GITHUB_SHA" > "$RUNNER_TEMP/passed"
+    - uses: actions/upload-artifact@v7
+      with:
+        name: passed-${{ inputs.name }}
+        path: ${{ runner.temp }}/passed
+        overwrite: true # a job that is run again

@@ -139,6 +139,66 @@ echo outdated > "$T/parts/x86_64/FINGERPRINT"
 (cd "$R" && bash "$DIR/assemble.sh" "$T/parts" "$T/out2" 25.12.6) >/dev/null
 expect "assemble: an outdated engine is refused" "$?" 1
 
+echo "== needed.sh"
+mkdir -p "$T/bin" "$T/passes"
+# Stands in for GitHub: answers with $T/passes/<artifact name>, if it exists
+cat > "$T/bin/gh" <<'X'
+#!/bin/bash
+for a in "$@"; do case "$a" in name=*) n="${a#name=}" ;; esac; done
+[ ! -e "$PASSES/offline" ] || exit 1
+cat "$PASSES/$n" 2>/dev/null || echo '{"total_count":0,"artifacts":[]}'
+X
+chmod +x "$T/bin/gh"
+pass_on() { # BRANCH TEST... : these passed there, for the files as they are now
+	local b="$1" t f; shift
+	for t in "$@"; do
+		f="passed-$t-$(fp "${t%%-*}")"
+		echo "{\"artifacts\":[{\"name\":\"$f\",\"expired\":${EXPIRED:-false},\"workflow_run\":{\"repository_id\":1,\"head_repository_id\":${HEAD_REPO:-1},\"head_branch\":\"$b\"}}]}" > "$T/passes/$f"
+	done
+}
+need() { (cd "$R" && PATH="$T/bin:$PATH" PASSES="$T/passes" GITHUB_REPOSITORY=o/r GITHUB_REF_NAME="${REF:-main}" bash "$DIR/needed.sh" 25.12.6 | grep -v '^fp_' | tr '\n' ' '); }
+change() { echo "# test" >> "$R/$1"; git -C "$R" commit -qam "change $1"; }
+every="packages install network memory-128 memory-64 memory-48"
+vms='[{"ram":128,"expect":"full"},{"ram":64,"expect":"small"},{"ram":48,"expect":"refused"}]'
+all_needed="build=true install=true network=true memory=$vms "
+none_needed="build=false install=false network=false memory=[] "
+expect "nothing passed yet: everything runs" "$(need)" "$all_needed"
+pass_on test/a $every
+expect "a pass on another branch does not count" "$(need)" "$all_needed"
+expect "a pass on the same branch does" "$(REF=test/a need)" "$none_needed"
+HEAD_REPO=2 pass_on main $every
+expect "nor one from a fork" "$(need)" "$all_needed"
+EXPIRED=true pass_on main $every
+expect "nor an expired one" "$(need)" "$all_needed"
+pass_on main $every
+expect "all passed on main: nothing runs" "$(need)" "$none_needed"
+expect "main's passes count on a branch and for a release" "$(REF=v1.2.3 need)" "$none_needed"
+expect "ALL runs everything" "$(ALL=true need)" "$all_needed"
+touch "$T/passes/offline"
+expect "GitHub does not answer: everything runs" "$(need)" "$all_needed"
+rm "$T/passes/offline"
+change README.md
+expect "documentation: nothing runs" "$(need)" "$none_needed"
+change tests/run.sh
+expect "script tests: nothing else runs" "$(need)" "$none_needed"
+change .github/scripts/vm-test.sh
+expect "memory test changed: only that one" "$(need)" "build=true install=false network=false memory=$vms "
+pass_on main memory-128 memory-48
+expect "one memory size failed: only that one again" "$(need)" 'build=true install=false network=false memory=[{"ram":64,"expect":"small"}] '
+expect "a release with main's packages builds nothing" "$(REUSED=true need)" 'build=false install=false network=false memory=[{"ram":64,"expect":"small"}] '
+pass_on main memory-64
+change luci/luci-app-pihole/root/usr/libexec/rpcd/luci.pihole
+expect "LuCI: no memory test" "$(need)" "build=true install=true network=true memory=[] "
+change net/pihole-usb/files/usb
+expect "USB support: no memory test" "$(need)" "build=true install=true network=true memory=[] "
+pass_on main $every
+for f in net/pihole/files/pihole.init net/pihole-ftl/Makefile net/pihole-web/Makefile install.sh .github/workflows/build.yml; do
+	change "$f"
+	expect "$f: everything" "$(need)" "$all_needed"
+	pass_on main $every
+done
+expect "fingerprint of an earlier commit" "$(cd "$R" && bash "$DIR/fingerprint.sh" memory 25.12.6 HEAD~1 | grep -vc "$(fp memory)")" 1
+
 echo "== check-versions.sh"
 git -C "$R" tag v90.0.0
 echo "# test" >> "$R/net/pihole-ftl/Makefile"; git -C "$R" commit -qam "no bump"

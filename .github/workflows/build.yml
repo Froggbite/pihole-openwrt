@@ -4,7 +4,9 @@ on:
   push:
     branches: [main, 'test/**'] # test/**: try CI changes, never published
     tags: ['v*']
+    paths-ignore: ['**.md'] # documentation alone needs no run (tags always run)
   pull_request:
+    paths-ignore: ['**.md']
   workflow_dispatch:
     inputs:
       reuse_sha:
@@ -58,15 +60,24 @@ jobs:
             openwrt/rootfs:x86_64-25.12.6 -ec 'apk add --no-cache jq; /src/tests/run.sh'
 
 
-  # What to build: the packages all routers share, and one engine
-  # (pihole-ftl) per group of compatible CPUs (.github/engines). A release
-  # takes main's finished packages for the same commit instead.
+  # Decides what this run needs before anything else starts. To build: the
+  # packages all routers share, and one engine (pihole-ftl) per group of
+  # compatible CPUs (.github/engines). To test: what has not passed yet with
+  # the same files (needed.sh). A release takes main's finished packages.
   plan:
     name: Plan
     runs-on: ubuntu-latest
     outputs:
       parts: ${{ steps.plan.outputs.parts }}
       reused: ${{ steps.reuse.outputs.reused }}
+      build: ${{ steps.needed.outputs.build }}
+      install: ${{ steps.needed.outputs.install }}
+      network: ${{ steps.needed.outputs.network }}
+      memory: ${{ steps.needed.outputs.memory }}
+      fp_packages: ${{ steps.needed.outputs.fp_packages }}
+      fp_install: ${{ steps.needed.outputs.fp_install }}
+      fp_network: ${{ steps.needed.outputs.fp_network }}
+      fp_memory: ${{ steps.needed.outputs.fp_memory }}
     env:
       GH_TOKEN: ${{ github.token }}
       IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
@@ -97,17 +108,23 @@ jobs:
           name: architectures
           path: architectures.json
 
-      # Any doubt about main's build -> build again
+      # Any doubt about main's build -> build again. Later commits that change
+      # nothing in the packages, such as documentation, may have no build
       - name: Reuse main's packages of this commit
         id: reuse
         if: env.IS_TAG == 'true' || env.REUSE_SHA != ''
         run: |
           sha="${REUSE_SHA:-$(git rev-parse "$GITHUB_REF_NAME^{commit}")}"
-          if bash .github/scripts/find-main-build.sh "$sha" packages repo; then
-            echo "reused=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Building instead."
-          fi
+          fp() { bash .github/scripts/fingerprint.sh packages "$OPENWRT" "$1"; }
+          want="$(fp "$sha")"
+          for c in $(git rev-list --first-parent -n 20 "$sha"); do
+            [ "$(fp "$c")" = "$want" ] || break
+            if bash .github/scripts/find-main-build.sh "$c" packages repo; then
+              echo "reused=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "Building instead."
 
       - uses: actions/upload-artifact@v7
         if: steps.reuse.outputs.reused == 'true'
@@ -115,13 +132,25 @@ jobs:
           name: packages
           path: repo/
 
+      - name: What still has to be tested?
+        id: needed
+        env:
+          REUSED: ${{ steps.reuse.outputs.reused }}
+          # "Rebuild everything", and a release that does not use main's files
+          ALL: ${{ github.event.inputs.rebuild == 'true' || (env.IS_TAG == 'true' && steps.reuse.outputs.reused != 'true') }}
+        run: |
+          out="$(bash .github/scripts/needed.sh "$OPENWRT")"
+          echo "$out" >> "$GITHUB_OUTPUT"
+          { echo "### Needed in this run (the rest passed before with the same files)"
+            grep -v '^fp_' <<<"$out" | sed 's/^/- /'; } | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Each part is cached under a fingerprint of the files it is made from, so
   # an engine is only compiled when it changed. "Rebuild all" in Run workflow
   # ignores the cache. Pull requests cannot write caches that main reads.
   build:
     name: Build ${{ matrix.part }}
     needs: [checks, plan]
-    if: needs.plan.outputs.reused != 'true'
+    if: needs.plan.outputs.build == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -317,14 +346,16 @@ jobs:
           signed=1
           [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
           bash .github/scripts/verify-all.sh architectures.json repo "$signed"
+      - uses: ./.github/actions/passed
+        with:
+          name: packages-${{ needs.plan.outputs.fp_packages }}
 
   # Boot OpenWrt in a container and install, upgrade, use and remove the
-  # x86_64 build there like a router would. Every run: a release only
-  # reuses a build of main whose install test passed.
+  # x86_64 build there like a router would
   install-test:
     name: Install test (OpenWrt x86_64, booted)
     needs: [plan, assemble]
-    if: ${{ !cancelled() && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
+    if: ${{ !cancelled() && needs.plan.outputs.install == 'true' && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -346,12 +377,15 @@ jobs:
           name: seccomp-trace-x86_64
           path: seccomp-trace-x86_64.json
           if-no-files-found: warn
+      - uses: ./.github/actions/passed
+        with:
+          name: install-${{ needs.plan.outputs.fp_install }}
 
   # The same on a router with other network names and a guest network
   network-test:
     name: Network test (renamed LAN, guest network)
     needs: [plan, assemble]
-    if: ${{ !cancelled() && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
+    if: ${{ !cancelled() && needs.plan.outputs.network == 'true' && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -366,21 +400,21 @@ jobs:
           signed=1
           [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
           bash .github/scripts/install-test.sh "openwrt/rootfs:x86_64-$OPENWRT" repo/x86_64 "$signed" network
+      - uses: ./.github/actions/passed
+        with:
+          name: network-${{ needs.plan.outputs.fp_network }}
 
   # Virtual machines with as little memory as small routers have
   memory-test:
     name: Memory test (${{ matrix.ram }} MB)
     timeout-minutes: 90
     needs: [plan, assemble]
-    if: ${{ !cancelled() && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
+    if: ${{ !cancelled() && needs.plan.outputs.memory != '[]' && (needs.assemble.result == 'success' || needs.plan.outputs.reused == 'true') }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { ram: 128, expect: full }
-          - { ram: 64, expect: small }
-          - { ram: 48, expect: refused }
+        include: ${{ fromJSON(needs.plan.outputs.memory) }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v7
@@ -395,16 +429,24 @@ jobs:
           [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -z "$APK_SIGNING_KEY" ] && signed=0
           sudo apt-get update -qq && sudo apt-get install -y -qq qemu-system-mips bind9-dnsutils >/dev/null
           bash .github/scripts/vm-test.sh "$OPENWRT" "${{ matrix.ram }}" repo/mipsel_24kc "$signed" "${{ matrix.expect }}"
+      - uses: ./.github/actions/passed
+        with:
+          name: memory-${{ matrix.ram }}-${{ needs.plan.outputs.fp_memory }}
 
   # Releases: one archive per engine on the GitHub release, and the apk
   # repository routers update from, on the "packages" branch:
   #   https://raw.githubusercontent.com/<repo>/packages/<arch>/packages.adb
   # (raw.githubusercontent.com, because release downloads from github.com are
   # unreachable on some networks). Only the highest release replaces it.
+  # A test may only be missing when the plan says it passed before.
   publish:
     name: Publish the release
-    needs: [verify, install-test, network-test, memory-test]
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.verify.result == 'success' && needs.install-test.result == 'success' && needs.network-test.result == 'success' && needs.memory-test.result == 'success' }}
+    needs: [plan, verify, install-test, network-test, memory-test]
+    if: >-
+      ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.plan.result == 'success' && needs.verify.result == 'success'
+      && (needs.install-test.result == 'success' || (needs.install-test.result == 'skipped' && needs.plan.outputs.install == 'false'))
+      && (needs.network-test.result == 'success' || (needs.network-test.result == 'skipped' && needs.plan.outputs.network == 'false'))
+      && (needs.memory-test.result == 'success' || (needs.memory-test.result == 'skipped' && needs.plan.outputs.memory == '[]')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

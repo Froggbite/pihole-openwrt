@@ -253,12 +253,13 @@ Pi-hole needs about 15 MB of free flash and 128 MB of RAM, or 64 MB at your own 
 
 ### Build
 
-GitHub Actions builds and tests the packages on every push (see [.github/workflows/build.yml](.github/workflows/build.yml)):
+GitHub Actions builds and tests the packages (see [.github/workflows/build.yml](.github/workflows/build.yml)). Each run first works out what it needs: a test is skipped when it has already passed on `main`, or on the same branch, with exactly the files it uses. A push that only changes documentation starts no run. **Rebuild everything** under Actions → Build packages → Run workflow ignores all of this.
 
 - **Checks:** the scripts' tests on OpenWrt's own tools, in an OpenWrt container. A package whose files changed since the last release must have a new `PKG_RELEASE`, or routers would never be offered it.
 - **Build:** the packages all routers share, and one engine per group of compatible CPUs (see [CPU families](#cpu-families)), with the OpenWrt SDK. Each part is cached under a fingerprint of its files and only rebuilt when they change. The parts are then combined and signed, and files, signature and dependencies are checked for every architecture against its own OpenWrt repositories.
 - **Install test:** OpenWrt is booted in a container (procd, netifd, dnsmasq, firewall, rpcd), and the x86_64 build is installed there the way a router would: the last release first, then an upgrade to the new build. It checks that Pi-hole answers DNS from its jail as the `pihole` user, blocks a denied domain, serves the dashboard and LuCI status, keeps settings and device groups through the upgrade, hands DNS to dnsmasq when stopped (failsafe) or switched off, and gives DNS back on uninstall. It runs with the seccomp filter enforced, then records the system calls in trace mode and fails if one is missing from the x86_64 list.
-- **Release** (a `v*` tag): reuses `main`'s build of the same commit when it passed all of the above, attaches one archive per engine (`pihole-openwrt-<tag>-<engine>.tar.gz`, with `SHA256SUMS`; the release notes say which architecture needs which), and replaces the apk repository on the `packages` branch, which only ever holds the newest release.
+- **Memory test:** the packages are installed on emulated MIPS routers with 128, 64 and 48 MB of memory (48 MB must be refused), with a blocklist update and 900 lookups. It runs when the engine, the `pihole` or `pihole-web` package, the installer, or how they are built and tested changed, not for LuCI pages or USB support.
+- **Release** (a `v*` tag): takes `main`'s packages, runs only the tests that have not passed for them, always checks files and signatures again, attaches one archive per engine (`pihole-openwrt-<tag>-<engine>.tar.gz`, with `SHA256SUMS`; the release notes say which architecture needs which), and replaces the apk repository on the `packages` branch, which only ever holds the newest release.
 
 To build locally with an OpenWrt 25.12.6 SDK (`ramips/mt7621`), add this repo as a feed:
 
