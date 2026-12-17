@@ -119,14 +119,25 @@ make_state() {
 	check "device group is in Pi-hole" group_in_pihole
 }
 
+mk=/src/net/pihole/Makefile
+want="pihole-$(sed -n 's/^PKG_VERSION:=//p' $mk)-r$(sed -n 's/^PKG_RELEASE:=//p' $mk)"
+installed_version() { apk list --installed pihole 2>/dev/null | grep -q "^$want "; }
+
+NEWER=0
 if [ "$PREVIOUS" = 1 ]; then
 	step "Install the last release (published repository)"
 	check "installer" $INSTALL
 	running_checks
 	make_state
 	# An edit made on the router to Pi-hole's init script must not keep
-	# the old script through the upgrade (apk would leave .apk-new)
-	echo '# edited on the router' >> /etc/init.d/pihole
+	# the old script through the upgrade (apk would leave .apk-new). Right
+	# after a release this build is the same version: nothing is replaced
+	if installed_version; then
+		echo "  (the last release has $want too: no scripts to replace)"
+	else
+		NEWER=1
+		echo '# edited on the router' >> /etc/init.d/pihole
+	fi
 fi
 
 if [ "$PREVIOUS" = 1 ]; then
@@ -150,9 +161,6 @@ if PIHOLE_INDEX=/repo/packages.adb PIHOLE_KEY=/src/keys/pihole-openwrt.pem PIHOL
 else
 	fail "installer"
 fi
-mk=/src/net/pihole/Makefile
-want="pihole-$(sed -n 's/^PKG_VERSION:=//p' $mk)-r$(sed -n 's/^PKG_RELEASE:=//p' $mk)"
-installed_version() { apk list --installed pihole 2>/dev/null | grep -q "^$want "; }
 check "this build is installed ($want)" installed_version
 check "seccomp filter active" seccomp_on
 running_checks
@@ -162,8 +170,10 @@ if [ "$PREVIOUS" = 1 ]; then
 	check "device group still saved" sh -c '[ "$(uci -q get pihole.ci.name)" = CI ]'
 	check "device group still in Pi-hole" group_in_pihole
 	check "detected settings filled in" sh -c '[ "$(uci -q get pihole.main.lan_network) $(uci -q get pihole.main.profile)" = "lan full" ]'
-	check "edited init script replaced" sh -c '[ ! -e /etc/init.d/pihole.apk-new ] && ! grep -q "edited on the router" /etc/init.d/pihole'
-	check "edited copy kept as .local-edit" grep -q "edited on the router" /etc/init.d/pihole.local-edit
+	if [ $NEWER = 1 ]; then
+		check "edited init script replaced" sh -c '[ ! -e /etc/init.d/pihole.apk-new ] && ! grep -q "edited on the router" /etc/init.d/pihole'
+		check "edited copy kept as .local-edit" grep -q "edited on the router" /etc/init.d/pihole.local-edit
+	fi
 else
 	make_state
 fi
