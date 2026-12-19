@@ -9,7 +9,7 @@
 #   api METHOD PATH [JSON]   one request; reply body in $BODY, status in $code
 #   jget FILTER                 read the reply with jsonfilter
 
-. /usr/share/libubox/jshn.sh
+type json_init >/dev/null 2>&1 || . /usr/share/libubox/jshn.sh
 
 CLI_PW="${CLI_PW:-/etc/pihole/cli_pw}"
 SID_HDR="${SID_HDR:-/tmp/luci-pihole.sid}"

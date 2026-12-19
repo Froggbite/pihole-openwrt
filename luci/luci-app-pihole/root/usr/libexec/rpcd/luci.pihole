@@ -40,6 +40,12 @@ ftl_running() {
 		jsonfilter -e '@.pihole.instances.*.running' 2>/dev/null | head -n 1)" = true ]
 }
 
+add_flag() {
+	local field="$1"
+	shift
+	if "$@"; then json_add_boolean "$field" 1; else json_add_boolean "$field" 0; fi
+}
+
 # The last lines of the blocklist update log, without colours or \r
 gravity_log() {
 	[ -f "$GRAVITY_LOG" ] || return 0
@@ -62,13 +68,14 @@ dashboard_url() {
 }
 
 do_status() {
-	local versions=/dev/null
+	local versions=/dev/null seccomp=0
 
 	json_init
-	json_add_boolean enabled "$([ "$(opt enabled 1)" = 1 ] && echo 1 || echo 0)"
-	json_add_boolean failsafe_active "$([ "$(opt failsafe_active 0)" = 1 ] && echo 1 || echo 0)"
+	add_flag enabled [ "$(opt enabled 1)" = 1 ]
+	add_flag failsafe_active [ "$(opt failsafe_active 0)" = 1 ]
 	# seccomp filter: available on this CPU family (a list and procd-seccomp)
-	json_add_boolean seccomp_available "$([ -s "/usr/share/pihole/seccomp/$(head -n 1 /etc/apk/arch 2>/dev/null).json" ] && [ -e /lib/libpreload-seccomp.so ] && echo 1 || echo 0)"
+	[ -s "/usr/share/pihole/seccomp/$(head -n 1 /etc/apk/arch 2>/dev/null).json" ] && [ -e /lib/libpreload-seccomp.so ] && seccomp=1
+	json_add_boolean seccomp_available "$seccomp"
 	if ftl_running; then
 		json_add_boolean running 1
 		api_snapshot "$BODY.summary" /stats/summary
@@ -80,14 +87,14 @@ do_status() {
 
 	# USB storage: off | ok | missing | readonly, and the drive's space
 	json_add_string usb "$(usb_state)"
-	json_add_boolean usb_active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
+	add_flag usb_active [ -f "$USB_ACTIVE" ]
 	set -- $(usb_space)
 	json_add_int usb_total_mb "${1:-0}"
 	json_add_int usb_free_mb "${2:-0}"
 	[ -s "$USB_PAUSED" ] && json_add_string gravity_paused "$(cat "$USB_PAUSED")"
 
 	json_add_string dashboard "$(dashboard_url)"
-	json_add_boolean gravity_running "$("$GRAVITY_JOB" running && echo 1 || echo 0)"
+	add_flag gravity_running "$GRAVITY_JOB" running
 	gravity_log > "$BODY.log"
 	[ ! -r "$VERSIONS" ] || versions="$VERSIONS"
 	json_dump | jq -c --rawfile summary "$BODY.summary" --rawfile blocking "$BODY.blocking" \
@@ -169,22 +176,21 @@ valid_domain() {
 # directly (Pi-hole itself would hide a blocked name). Prints one of
 # exists / missing / unknown, then any addresses found, one per line.
 lookup() {
-	local up host port out
+	local up host port
 	up="127.0.0.1#5053"
 	api GET /config/dns/upstreams && up="$(jget '@.config.dns.upstreams[0]')"
 	[ -n "$up" ] || up=9.9.9.9
 	host="${up%#*}"; port=53
 	[ "$host" != "$up" ] && port="${up##*#}"
 	case "$port" in ''|*[!0-9]*) port=53 ;; esac
-	out="$(nslookup -port="$port" -timeout=2 -retry=1 "$1" "$host" 2>&1)"
-	if echo "$out" | grep -q NXDOMAIN; then
-		echo missing
-	elif echo "$out" | grep -qiE '^Name:|canonical name|No answer'; then
-		echo exists
-		echo "$out" | awk '/^Name:/ { n = 1 } n && /^Address/ { print $NF }' | head -n 4
-	else
-		echo unknown
-	fi
+	nslookup -port="$port" -timeout=2 -retry=1 "$1" "$host" 2>&1 | awk '
+		/NXDOMAIN/ { missing = 1 }
+		tolower($0) ~ /^name:|canonical name|no answer/ { found = 1 }
+		/^Name:/ { named = 1 }
+		named && /^Address/ && count < 4 { addresses[++count] = $NF }
+		END { print missing ? "missing" : found ? "exists" : "unknown"
+		      if (found && !missing) for (i = 1; i <= count; i++) print addresses[i] }
+	'
 }
 
 check_target() {
@@ -218,11 +224,7 @@ do_blocking() {
 	esac
 
 	json_init
-	if [ "$enable" = true ]; then
-		json_add_boolean blocking 1
-	else
-		json_add_boolean blocking 0
-	fi
+	add_flag blocking [ "$enable" = true ]
 	if [ "$seconds" -gt 0 ]; then
 		json_add_int timer "$seconds"
 	else
@@ -235,8 +237,7 @@ do_blocking() {
 		json_add_boolean ok 1
 		json_add_string blocking "$(jget '@.blocking')"
 	else
-		json_add_boolean ok 0
-		json_add_string error "Pi-hole did not accept the request (HTTP $code)"
+		rpc_error "Pi-hole did not accept the request (HTTP $code)"; return
 	fi
 	json_dump
 }
@@ -254,14 +255,11 @@ do_restart() {
 # Starts a blocklist update in the background; prints why not, if it cannot
 do_gravity() {
 	local why
-	json_init
 	if why="$("$GRAVITY_JOB" start)"; then
-		json_add_boolean ok 1
+		printf '{"ok":true}\n'
 	else
-		json_add_boolean ok 0
-		json_add_string error "${why:-Could not start the blocklist update}"
+		rpc_error "${why:-Could not start the blocklist update}"
 	fi
-	json_dump
 }
 
 do_domain() {
@@ -276,25 +274,19 @@ do_domain() {
 	esac
 	check_target "$domain" || return 0
 
-	if api POST "/domains/$list/exact" "$(json_init; json_add_string domain "$domain";
-		json_add_string comment "Added in LuCI"; json_dump)"; then
-		err="$(jget '@.processed.errors[0].error')"
-		json_init
-		if [ -n "$err" ]; then
-			json_add_boolean ok 0
-			case "$err" in
-				*UNIQUE*) json_add_string error "$domain is already on this list" ;;
-				*) json_add_string error "Pi-hole refused $domain: $err" ;;
-			esac
-		else
-			json_add_boolean ok 1
-			json_add_string domain "$domain"
-		fi
-	else
-		json_init
-		json_add_boolean ok 0
-		json_add_string error "Pi-hole did not accept the request (HTTP $code)"
-	fi
+	api POST "/domains/$list/exact" "$(json_init; json_add_string domain "$domain";
+		json_add_string comment "Added in LuCI"; json_dump)" || {
+		rpc_error "Pi-hole did not accept the request (HTTP $code)"; return
+	}
+	err="$(jget '@.processed.errors[0].error')"
+	case "$err" in
+		'') ;;
+		*UNIQUE*) rpc_error "$domain is already on this list"; return ;;
+		*) rpc_error "Pi-hole refused $domain: $err"; return ;;
+	esac
+	json_init
+	json_add_boolean ok 1
+	json_add_string domain "$domain"
 	json_dump
 }
 
@@ -340,13 +332,13 @@ do_usb_status() {
 		# Without the tool: the state alone, so a missing drive still shows
 		json_init
 		json_add_string state "$(usb_state)"
-		json_add_boolean active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
+		add_flag active [ -f "$USB_ACTIVE" ]
 		json_add_boolean installed 0
 	fi
-	json_add_boolean job_running "$(usb_job_running && echo 1 || echo 0)"
+	add_flag job_running usb_job_running
 	json_add_string job "$(cat "$USB_JOB" 2>/dev/null)"
 	v="$(cat "$USB_JOB_RC" 2>/dev/null)"
-	[ -n "$v" ] && json_add_boolean job_ok "$([ "$v" = 0 ] && echo 1 || echo 0)"
+	[ -n "$v" ] && add_flag job_ok [ "$v" = 0 ]
 	json_add_array job_log
 	[ -f "$USB_JOB_LOG" ] && tail -n 30 "$USB_JOB_LOG" > "$BODY.log"
 	[ -f "$BODY.log" ] && while IFS= read -r v; do json_add_string "" "$v"; done < "$BODY.log"
@@ -406,7 +398,7 @@ do_groups_info() {
 	else
 		json_init
 	fi
-	json_add_boolean usb_active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
+	add_flag usb_active [ -f "$USB_ACTIVE" ]
 	json_add_int flash_free_kb "$(df -Pk /etc/pihole 2>/dev/null | awk 'NR == 2 { print $4 }')"
 	json_dump
 }
@@ -418,14 +410,12 @@ do_groups_save() {
 	read -r input
 	printf '%s\n' "$input" | "$GROUPS_TOOL" save > "$BODY.log" 2>&1
 	rc=$?
-	json_init
 	if [ "$rc" -gt 2 ] || { [ "$rc" = 1 ] && ! grep -q '^Saved ' "$BODY.log"; }; then
-		json_add_boolean ok 0
 		why="$(sed -n 's/^Error: //p' "$BODY.log" | tail -n 1)"
-		json_add_string error "${why:-Could not save device groups}"
-		json_dump
+		rpc_error "${why:-Could not save device groups}"
 		return
 	fi
+	json_init
 	json_add_boolean ok 1
 	[ "$rc" = 1 ] && json_add_string notice "Saved. Pi-hole is not answering right now; the groups are applied when it runs again."
 	json_add_array warnings
@@ -448,19 +438,7 @@ case "$1" in
 		;;
 	call)
 		case "$2" in
-			status) do_status ;;
-			insights) do_insights ;;
-			check) do_check ;;
-			blocking) do_blocking ;;
-			restart) do_restart ;;
-			gravity) do_gravity ;;
-			domain) do_domain ;;
-			power) do_power ;;
-			hardware) do_hardware ;;
-			usb_status) do_usb_status ;;
-			usb_run) do_usb_run ;;
-			groups_info) do_groups_info ;;
-			groups_save) do_groups_save ;;
+			status|insights|check|blocking|restart|gravity|domain|power|hardware|usb_status|usb_run|groups_info|groups_save) "do_$2" ;;
 			*) echo '{"error":"unknown method"}' ;;
 		esac
 		;;

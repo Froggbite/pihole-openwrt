@@ -215,14 +215,15 @@ apply_plan() {
 
 cmd_apply() {
 	local n=0 new=0 changed section
-	if [ "$1" = --wait ]; then
-		until api GET /groups; do
-			n=$((n + 1)); [ "$n" -lt 30 ] || die "Pi-hole's API did not answer"
-			sleep 2
-		done
-	fi
-	lock_groups
-	api GET /groups || die "Pi-hole's API is not answering (is Pi-hole running?)"
+	while :; do
+		lock_groups
+		api GET /groups && break
+		[ "$1" = --wait ] || die "Pi-hole's API is not answering (is Pi-hole running?)"
+		exec 9>&-
+		groups_locked=0
+		n=$((n + 1)); [ "$n" -lt 30 ] || die "Pi-hole's API did not answer"
+		sleep 2
+	done
 	read_config
 	printf '{}\n' > "$WORK/ids"
 	apply_plan groups

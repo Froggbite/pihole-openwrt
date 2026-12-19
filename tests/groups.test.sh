@@ -169,9 +169,10 @@ expect "apply: user's group untouched"  "$(awk -F'|' '$1 == 5' "$S/groups")" "5|
 expect "apply: user's client untouched" "$(awk -F'|' '$1 == "192.168.1.50"' "$S/clients")" "192.168.1.50|mine|5"
 
 : > "$S/calls"
-out="$(sh "$TOOL" apply)"; rc=$?
+out="$(sh "$TOOL" apply --wait)"; rc=$?
 expect "apply again: nothing new -> 0"  "$rc" 0
 expect "apply again: no writes" "$(grep -cE '^(POST|PUT) /(groups|clients|lists)' "$S/calls")" 0
+expect "startup reuses its first successful group snapshot" "$(grep -c '^GET /groups$' "$S/calls")" 1
 
 # --- dashboard edits are undone ---------------------------------------------------
 sed -i "s/^$K|openwrt-kids|[^|]*|1$/$K|openwrt-kids|renamed|0/" "$S/groups"
