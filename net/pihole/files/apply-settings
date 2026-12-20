@@ -131,35 +131,26 @@ apply_encrypted_dns() {
 
 # --- dnssec -----------------------------------------------------------------
 apply_dnssec() {
-	if [ "$(opt dnssec 1)" = 1 ]; then
-		ftl_set dns.dnssec true
-	else
-		ftl_set dns.dnssec false
-	fi
+	local enabled=false
+	[ "$(opt dnssec 1)" != 1 ] || enabled=true
+	ftl_set dns.dnssec "$enabled"
 }
 
 # --- Dashboard: LAN only, HTTPS ------------------------------------------------
 # FTL starts before the network, so the LAN address may not exist yet: the
 # ports are optional ("o") and pihole.init restarts FTL when the LAN comes up.
 apply_web() {
-	local port lan="" https ports local6
+	local port lan="" http tls="" ports local6=""
 	port="$(opt web_port 8080)"
-	https="$(opt web_https 1)"
+	http="${port}o"
+	# With HTTPS, $port redirects to the TLS port
+	if [ "$(opt web_https 1)" = 1 ]; then http="${port}or"; tls="${HTTPS_PORT}os"; fi
 	[ -n "$MAIN" ] && lan="$(hw_net_ip "$MAIN")"
 	hw_has_ipv6 && local6=1
-
+	ports="${http}${tls:+,$tls}${local6:+,[::]:${http}${tls:+,[::]:$tls}}"
 	if [ "$(opt web_lan_only 1)" = 1 ] && [ -n "$lan" ]; then
-		if [ "$https" = 1 ]; then
-			# 8080 redirects to the first TLS port; the CLI keeps plain
-			# HTTP on localhost
-			ports="$lan:${port}or,$lan:${HTTPS_PORT}os,127.0.0.1:${port}o${local6:+,[::1]:${port}o}"
-		else
-			ports="$lan:${port}o,127.0.0.1:${port}o${local6:+,[::1]:${port}o}"
-		fi
-	elif [ "$https" = 1 ]; then
-		ports="${port}or,${HTTPS_PORT}os${local6:+,[::]:${port}or,[::]:${HTTPS_PORT}os}"
-	else
-		ports="${port}o${local6:+,[::]:${port}o}"
+		# The CLI keeps plain HTTP on localhost
+		ports="$lan:$http${tls:+,$lan:$tls},127.0.0.1:${port}o${local6:+,[::1]:${port}o}"
 	fi
 	ftl_set webserver.port "$ports"
 }

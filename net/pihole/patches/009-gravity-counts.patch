@@ -1,0 +1,56 @@
+diff --git a/gravity.sh b/gravity.sh
+--- a/gravity.sh
++++ b/gravity.sh
+@@ -914,29 +914,26 @@ gravity_DownloadBlocklistFromUrl() {
+ # Report number of entries in a table
+-gravity_Table_Count() {
+-  local table="${1}"
+-  local str="${2}"
+-  local num
+-  num="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT COUNT(*) FROM ${table};")"
+-  if [[ "${table}" == "gravity" || "${table}" == "antigravity" ]]; then
+-    local unique
+-    unique="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "SELECT COUNT(*) FROM (SELECT DISTINCT domain FROM ${table});")"
+-    echo -e "  ${INFO} Number of ${str}: ${num} (${COL_BOLD}${unique} unique domains${COL_NC})"
+-    pihole-FTL sqlite3 -ni "${gravityTEMPfile}" "INSERT OR REPLACE INTO info (property,value) VALUES ('${table}_count',${unique});"
+-  else
+-    echo -e "  ${INFO} Number of ${str}: ${num}"
+-  fi
+-}
+-
+-# Output count of denied and allowed domains and regex filters
++# Read the counters and update their metadata in one SQLite session.
+ gravity_ShowCount() {
+-  # Here we use the table "gravity" instead of the view "vw_gravity" for speed.
+-  # It's safe to replace it here, because right after a gravity run both will show the exactly same number of domains.
+-  echo ""
+-  gravity_Table_Count "gravity" "gravity domains"
+-  gravity_Table_Count "antigravity" "antigravity domains"
+-  gravity_Table_Count "domainlist WHERE type = 1 AND enabled = 1" "exact denied domains"
+-  gravity_Table_Count "domainlist WHERE type = 3 AND enabled = 1" "regex denied filters"
+-  gravity_Table_Count "domainlist WHERE type = 0 AND enabled = 1" "exact allowed domains"
+-  gravity_Table_Count "domainlist WHERE type = 2 AND enabled = 1" "regex allowed filters"
+-  echo ""
++  local counts gravity gravityUnique antigravity antigravityUnique denied denyRegex allowed allowRegex
++  counts="$(pihole-FTL sqlite3 -ni "${gravityTEMPfile}" <<'SQL'
++    CREATE TEMP TABLE domain_counts AS
++      SELECT 'gravity_count' AS property, COUNT(*) AS total,
++        (SELECT COUNT(*) FROM (SELECT DISTINCT domain FROM gravity)) AS unique_domains FROM gravity
++      UNION ALL
++      SELECT 'antigravity_count', COUNT(*),
++        (SELECT COUNT(*) FROM (SELECT DISTINCT domain FROM antigravity)) FROM antigravity;
++    INSERT OR REPLACE INTO info (property,value) SELECT property, unique_domains FROM domain_counts;
++    SELECT g.total, g.unique_domains, a.total, a.unique_domains,
++      COUNT(*) FILTER (WHERE type = 1), COUNT(*) FILTER (WHERE type = 3),
++      COUNT(*) FILTER (WHERE type = 0), COUNT(*) FILTER (WHERE type = 2)
++    FROM domain_counts g CROSS JOIN domain_counts a LEFT JOIN domainlist ON enabled = 1
++    WHERE g.property = 'gravity_count' AND a.property = 'antigravity_count';
++SQL
++  )" || return
++  IFS='|' read -r gravity gravityUnique antigravity antigravityUnique denied denyRegex allowed allowRegex <<< "${counts}"
++  printf '\n  %b Number of gravity domains: %s (%b%s unique domains%b)\n' "${INFO}" "${gravity}" "${COL_BOLD}" "${gravityUnique}" "${COL_NC}"
++  printf '  %b Number of antigravity domains: %s (%b%s unique domains%b)\n' "${INFO}" "${antigravity}" "${COL_BOLD}" "${antigravityUnique}" "${COL_NC}"
++  printf '  %b Number of %s: %s\n' "${INFO}" 'exact denied domains' "${denied}" "${INFO}" 'regex denied filters' "${denyRegex}" \
++    "${INFO}" 'exact allowed domains' "${allowed}" "${INFO}" 'regex allowed filters' "${allowRegex}"
++  printf '\n'
+ }

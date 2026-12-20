@@ -48,5 +48,9 @@ LC_ALL=C awk -v action="$1" -v ip="$2" -v name="$3" -v domain="$domain" '
 	$1 != ip { print }
 	END { if (!kept && (action == "add" || action == "update")) emit(ip, name) }
 ' "$input" > "$tmp" || exit 1
-[ "$1" = rebuild ] || ! cmp -s "$tmp" "$HOSTS_FILE" || exit 0
+# Same contents, readable by FTL: leave the file alone, so FTL, which watches
+# its folder, does not reload it. (BusyBox has no stat, hence ls.)
+if cmp -s "$tmp" "$HOSTS_FILE"; then
+	case "$(ls -l "$HOSTS_FILE")" in -rw-r--r--*) exit 0 ;; esac
+fi
 chmod 644 "$tmp" && mv -f "$tmp" "$HOSTS_FILE"

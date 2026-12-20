@@ -89,17 +89,13 @@ add_drives() {
 		is_usb_disk "$dev" || continue
 		size="$(cat "$d/size" 2>/dev/null)"
 		# File system of the whole disk, else of its first partition
-		fs="$(blk "$dev" TYPE)"
-		label="$(blk "$dev" LABEL)"
 		uuid="$(blk "$dev" UUID)"
-		if [ -z "$fs" ]; then
-			for p in "$d/$dev"[0-9]*; do
-				[ -e "$p" ] || continue
-				fs="$(blk "${p##*/}" TYPE)"
-				label="$(blk "${p##*/}" LABEL)"
-				[ -n "$fs" ] && break
-			done
-		fi
+		for p in "$d" "$d/$dev"[0-9]*; do
+			[ "$p" = "$d" ] || [ -e "$p" ] || continue
+			label="$(blk "${p##*/}" LABEL)"
+			fs="$(blk "${p##*/}" TYPE)"
+			[ -n "$fs" ] && break
+		done
 		json_add_object
 		json_add_string device "$dev"
 		json_add_int size_mb "$(( ${size:-0} / 2048 ))"
@@ -113,25 +109,14 @@ add_drives() {
 	json_close_array
 }
 
-cmd_list() {
-	json_init
-	add_drives
-	json_dump
-}
-
-cmd_status() {
-	local total=0 free=0
+add_status() {
 	set -- $(usb_space)
-	[ -n "$1" ] && { total="$1"; free="$2"; }
-	json_init
 	json_add_string state "$(usb_state)"
 	json_add_boolean active "$([ -f "$USB_ACTIVE" ] && echo 1 || echo 0)"
 	json_add_boolean busy "$(usb_busy && echo 1 || echo 0)"
 	json_add_string device "$(awk -v m="$USB_MNT" '$2 == m { d = $1 } END { print d }' "$USB_PROC_MOUNTS")"
-	json_add_int total_mb "$total"
-	json_add_int free_mb "$free"
-	add_drives
-	json_dump
+	json_add_int total_mb "${1:-0}"
+	json_add_int free_mb "${2:-0}"
 }
 
 cmd_format() {
@@ -265,8 +250,11 @@ cmd_release() {
 }
 
 case "$1" in
-	list) cmd_list ;;
-	status) cmd_status ;;
+	list|status)
+		json_init
+		[ "$1" != status ] || add_status
+		add_drives
+		json_dump ;;
 	format) cmd_format "$2" ;;
 	use) cmd_use "$2" ;;
 	release) cmd_release "$2" ;;

@@ -15,6 +15,13 @@ cat >/tmp/dhcp.leases <<'EOF'
 EOF
 sh "$tool" rebuild
 [ "$(cat "$hosts")" = '192.168.1.10 laptop laptop.lan' ]
+inode="$(ls -i "$hosts" | awk '{print $1}')"
+sh "$tool" rebuild
+[ "$(ls -i "$hosts" | awk '{print $1}')" = "$inode" ]
+chmod 600 "$hosts"
+sh "$tool" rebuild
+ls -l "$hosts" | grep -q '^-rw-r--r--'
+echo '  PASS identical rebuild leaves the file in place and repairs its permissions'
 
 sh "$tool" update 192.168.1.10 office
 [ "$(cat "$hosts")" = '192.168.1.10 office office.lan' ]

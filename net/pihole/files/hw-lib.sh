@@ -171,7 +171,7 @@ hw_on_lan_port() {
 
 # The main network. Prints nothing and fails when it is not clear.
 hw_main_network() {
-	local n c found=""
+	local n found=""
 	n="$(uci -q get pihole.main.lan_network)"
 	[ -n "$n" ] && [ "$(uci -q get "network.$n")" = interface ] && { echo "$n"; return 0; }
 
@@ -180,11 +180,9 @@ hw_main_network() {
 	n="$(uci -q get network.lan.proto)"
 	[ -n "$n" ] && [ "$n" != none ] && ! hw_net_is_wan lan && { echo lan; return 0; }
 
-	c="$(hw_lan_candidates)"
-	[ -n "$c" ] || return 1
-	[ "$(echo "$c" | wc -l)" -eq 1 ] && { echo "$c"; return 0; }
-
-	for n in $c; do hw_on_lan_port "$n" && found="$found $n"; done
+	set -- $(hw_lan_candidates)
+	case "$#" in 0) return 1 ;; 1) echo "$1"; return 0 ;; esac
+	for n do hw_on_lan_port "$n" && found="$found $n"; done
 	set -- $found
 	[ $# -eq 1 ] && { echo "$1"; return 0; }
 	return 1

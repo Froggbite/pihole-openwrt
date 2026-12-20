@@ -30,7 +30,7 @@ dns_ok() {
 
 count() {
 	local n
-	n=$(cat "$STATE/$1" 2>/dev/null)
+	IFS= read -r n 2>/dev/null < "$STATE/$1" || n=0
 	n=$(( ${n:-0} + 1 ))
 	echo "$n" > "$STATE/$1"
 	echo "$n"
@@ -90,18 +90,13 @@ fi
 [ "$(opt takeover_done)" = 1 ] || exit 0
 
 if [ "$(opt failsafe_active)" = 1 ]; then
-	if dns_ok "$ALT_PORT"; then
-		rm -f "$STATE/fails"
-		[ "$(count goods)" -ge "$RECOVER_LIMIT" ] && { reset; recover; }
-	else
-		rm -f "$STATE/goods"
-	fi
+	dns_ok "$ALT_PORT" || { rm -f "$STATE/goods"; exit 0; }
+	rm -f "$STATE/fails"
+	[ "$(count goods)" -ge "$RECOVER_LIMIT" ] && { reset; recover; }
+elif dns_ok 53; then
+	reset
 else
-	if dns_ok 53; then
-		reset
-	else
-		rm -f "$STATE/goods"
-		[ "$(count fails)" -ge "$FAIL_LIMIT" ] && { reset; fall_back; }
-	fi
+	rm -f "$STATE/goods"
+	[ "$(count fails)" -ge "$FAIL_LIMIT" ] && { reset; fall_back; }
 fi
 exit 0

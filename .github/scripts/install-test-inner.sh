@@ -108,8 +108,17 @@ running_checks() {
 # The first download starts when Pi-hole answers DNS; opening the database before
 # that (as cli_deny does) would leave an empty one
 blocklist_ready() { grep -q 'Done' /var/log/pihole/pihole_updateGravity.log 2>/dev/null && [ -s /etc/pihole/gravity.db ]; }
+# Gravity prints all six counts and stores the unique ones (patch 009: one SQLite session)
+gravity_counts() {
+	local log=/var/log/pihole/pihole_updateGravity.log db=/etc/pihole/gravity.db stored unique
+	grep -q "Number of gravity domains: [1-9]" $log && grep -q "Number of regex allowed filters: [0-9]" $log || return 1
+	stored="$(pihole-FTL sqlite3 -ni $db "SELECT value FROM info WHERE property = 'gravity_count'")"
+	unique="$(pihole-FTL sqlite3 -ni $db "SELECT COUNT(DISTINCT domain) FROM gravity")"
+	[ "${stored:-0}" -gt 0 ] && [ "$stored" = "$unique" ]
+}
 make_state() {
 	wait_for 180 "first blocklist is in" blocklist_ready
+	check "blocklist counts are printed and stored" gravity_counts
 	check "deny $TEST_DOMAIN (pihole CLI)" cli_deny "$TEST_DOMAIN"
 	wait_for 30 "$TEST_DOMAIN is blocked" blocked "$TEST_DOMAIN"
 	echo '{"groups":[{"id":"ci","name":"CI","enabled":true,"normal_lists":true,"extra":[],"url":[],"device":["02:00:00:00:00:01"],"network":[]}]}' |

@@ -29,13 +29,11 @@ api_req() {
 	local method="$1" path="$2" data="$3"
 	api_base
 	[ -f "$SID_HDR" ] || (umask 077; : > "$SID_HDR")
+	set -- -s -m 3 -o "$BODY" -w '%{http_code}' -X "$method" -H "@$SID_HDR"
 	if [ -n "$data" ]; then
-		code=$(echo "$data" | curl -s -m 3 -o "$BODY" -w '%{http_code}' \
-			-X "$method" -H "@$SID_HDR" -H 'Content-Type: application/json' \
-			--data @- "$API_BASE$path")
+		code=$(printf '%s' "$data" | curl "$@" -H 'Content-Type: application/json' --data @- "$API_BASE$path")
 	else
-		code=$(curl -s -m 3 -o "$BODY" -w '%{http_code}' \
-			-X "$method" -H "@$SID_HDR" "$API_BASE$path")
+		code=$(curl "$@" "$API_BASE$path")
 	fi
 }
 
@@ -48,24 +46,21 @@ login() {
 	code=$( (json_init; json_add_string password "$(cat "$CLI_PW")"; json_dump) |
 		curl -s -m 3 -o "$BODY" -w '%{http_code}' -X POST \
 		-H 'Content-Type: application/json' --data @- "$API_BASE/auth")
-	sid="$(jsonfilter -i "$BODY" -e '@.session.sid' 2>/dev/null)"
+	sid="$(jget '@.session.sid')"
 	(
 		umask 077
-		if [ -n "$sid" ] && [ "$sid" != null ]; then
-			echo "X-FTL-SID: $sid" > "$SID_HDR"
-		else
-			: > "$SID_HDR"	# no password set: no session needed
-		fi
+		case "$sid" in
+			''|null) : > "$SID_HDR" ;;	# no password set: no session needed
+			*) printf 'X-FTL-SID: %s\n' "$sid" > "$SID_HDR" ;;
+		esac
 	)
-	[ "$(jsonfilter -i "$BODY" -e '@.session.valid' 2>/dev/null)" = true ]
+	[ "$(jget '@.session.valid')" = true ]
 }
 
 # Request with one new login when the cached session has expired
 api() {
 	api_req "$@"
-	if [ "$code" = 401 ]; then
-		login && api_req "$@"
-	fi
+	[ "$code" != 401 ] || { login && api_req "$@"; }
 	[ "$code" -ge 200 ] 2>/dev/null && [ "$code" -lt 300 ]
 }
 
